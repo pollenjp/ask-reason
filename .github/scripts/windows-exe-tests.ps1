@@ -57,7 +57,8 @@ function Windows-Of([string] $class) {
   $list = @()
   $h = [IntPtr]::Zero
   for ($i = 0; $i -lt 64; $i++) {
-    $h = [W]::FindWindowExW([IntPtr]::Zero, $h, $class, $null)
+    # [NullString]::Value: PowerShell passes $null to a string parameter as "" (a window titled ""), which matches none
+    $h = [W]::FindWindowExW([IntPtr]::Zero, $h, $class, [NullString]::Value)
     if ($h -eq [IntPtr]::Zero) { break }
     if ([W]::IsWindowVisible($h)) { $list += $h }
   }
