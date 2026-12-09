@@ -1,0 +1,18 @@
+[package]
+name = "ask-reason-core"
+description = "Core of ask-reason: the rules, the shell lexers, the hooks, the texts of the window, the log and the CLI (Linux and Windows)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "ask-reason"
+description = "Shows why an AI coding agent asks for your approval before it asks (the Linux and WSL executable)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "ask-reason"
+path = "src/main.rs"
+
+[dependencies]
+ask-reason-core.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
