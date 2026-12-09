@@ -50,7 +50,10 @@ impl Box {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ask-reason"));
         c.args(args)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin:/run/current-system/sw/bin")
+            .env(
+                "PATH",
+                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+            )
             .env("HOME", &self.dir)
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))

@@ -1652,10 +1652,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let (redraw, leave) = {
                     let st = &*ptr;
                     let over = st.deadline.is_some_and(|(end, _)| Instant::now() >= end);
-                    (
-                        st.deadline.is_some(),
-                        st.leave || over || st.answer.is_some(),
-                    )
+                    // an answer just given: the owner reads it (after Continue the window stays and may be moved)
+                    let answered_now = st.answer.is_some() && !st.answered;
+                    (st.deadline.is_some(), st.leave || over || answered_now)
                 };
                 if leave {
                     // end a menu loop and a move loop, so that the window's owner runs again
