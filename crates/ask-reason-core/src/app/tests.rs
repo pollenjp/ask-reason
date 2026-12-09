@@ -210,6 +210,52 @@ fn agy(event: &str, command: &str, summary: &str) -> String {
     .to_string()
 }
 
+/// The permission modes in which the hook works: all of Claude Code's but `plan` (Codex sends `default` or
+/// `bypassPermissions`).
+const MODES: [&str; 5] = [
+    "default",
+    "acceptEdits",
+    "auto",
+    "dontAsk",
+    "bypassPermissions",
+];
+
+/// A call of `agent`'s hook in `mode` (agy's calls carry none), with `reason` as the call's description (Claude Code),
+/// written in the command (Codex), or as the call's summary (agy); an empty `reason` gives none.
+fn call_of(agent: &str, mode: Option<&str>, event: &str, command: &str, reason: &str) -> String {
+    let input = match agent {
+        "claude" => claude(event, command, reason),
+        "codex" if reason.is_empty() => codex(event, command),
+        "codex" => codex(event, &format!("ASK_REASON='{reason}' {command}")),
+        _ => agy(event, command, reason),
+    };
+    let mut v: Value = serde_json::from_str(&input).unwrap();
+    if let Some(mode) = mode {
+        v["permission_mode"] = json!(mode);
+    }
+    v.to_string()
+}
+
+/// The hook's answer: `None` when it lets the command go on, the reason when it denies it.
+fn denial(agent: &str, out: &str) -> Option<String> {
+    let out = out.trim();
+    if agent == "agy" {
+        let v: Value = serde_json::from_str(out).unwrap();
+        return match v["decision"].as_str() {
+            Some("allow") => None,
+            Some("deny") => v["reason"].as_str().map(str::to_owned),
+            _ => panic!("{out}"),
+        };
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(out).unwrap();
+    let o = &v["hookSpecificOutput"];
+    assert_eq!(o["permissionDecision"], "deny", "{out}");
+    o["permissionDecisionReason"].as_str().map(str::to_owned)
+}
+
 #[test]
 fn the_hook_shows_a_window_before_and_closes_it_after() {
     let p = Fake::new(Os::Linux).with_env("HC_TERMINAL_ID", "t7w");
@@ -389,15 +435,98 @@ fn a_waiting_rule_waits_and_denies_unless_continue() {
 }
 
 #[test]
-fn quiet_modes_other_commands_and_garbage_are_left_alone() {
-    let p = Fake::new(Os::Linux);
-    for mode in ["plan", "dontAsk"] {
-        let input = claude("PreToolUse", "gh auth login", "x")
-            .replace("\"default\"", &format!("\"{mode}\""));
-        assert_eq!(
-            cli(&p, &["hook", "claude"], &input),
-            (0, String::new(), String::new())
+fn every_mode_but_plan_shows_waits_and_denies_alike() {
+    let mut calls: Vec<(&str, Option<&str>)> = Vec::new();
+    for agent in ["claude", "codex"] {
+        calls.extend(MODES.map(|mode| (agent, Some(mode))));
+    }
+    calls.push(("agy", None));
+    for (agent, mode) in calls {
+        let what = format!("{agent} in {}", mode.unwrap_or("no mode"));
+        // a rule with a window: shown before the command, closed after it
+        let p = Fake::new(Os::Linux);
+        let login = |event| call_of(agent, mode, event, "gh auth login --web", "Sign in to push");
+        let (code, out, _) = cli(&p, &["hook", agent], &login("PreToolUse"));
+        assert_eq!((code, denial(agent, &out)), (0, None), "{what}");
+        let req = p.last();
+        assert_eq!(req.rule.as_deref(), Some("gh-auth-login"), "{what}");
+        assert!(
+            p.calls()
+                .iter()
+                .any(|c| c.starts_with(&format!("show {} ", req.id))),
+            "{what}"
         );
+        let (code, out, _) = cli(&p, &["hook", agent], &login("PostToolUse"));
+        assert_eq!((code, denial(agent, &out)), (0, None), "{what}");
+        assert!(p.calls().contains(&format!("close {}", req.id)), "{what}");
+        // a rule that waits: the command goes on only after Continue
+        for (asked, denied) in [
+            (Asked::Continue, None),
+            (Asked::Stop, Some("chose Stop")),
+            (Asked::Timeout, Some("within 60 seconds")),
+        ] {
+            let mut p = Fake::new(Os::Linux);
+            p.asked = asked;
+            let (code, out, _) = cli(
+                &p,
+                &["hook", agent],
+                &call_of(
+                    agent,
+                    mode,
+                    "PreToolUse",
+                    "gsudo systemctl restart cups",
+                    "Restart the stuck printer service",
+                ),
+            );
+            assert_eq!(code, 0, "{what}");
+            assert!(p.calls().iter().any(|c| c.starts_with("ask ")), "{what}");
+            match (denial(agent, &out), denied) {
+                (None, None) => {}
+                (Some(why), Some(text)) => assert!(why.contains(text), "{what}: {why}"),
+                (got, _) => panic!("{what}: {got:?} for {denied:?}"),
+            }
+        }
+        // no reason for a rule that needs one: denied without a window
+        let p = Fake::new(Os::Linux);
+        let (code, out, _) = cli(
+            &p,
+            &["hook", agent],
+            &call_of(agent, mode, "PreToolUse", "az login", ""),
+        );
+        assert_eq!(code, 0, "{what}");
+        let why = denial(agent, &out).unwrap_or_default();
+        assert!(why.contains("ASK_REASON='"), "{what}: {why}");
+        assert!(
+            !p.calls()
+                .iter()
+                .any(|c| c.starts_with("show") || c.starts_with("ask")),
+            "{what}"
+        );
+        assert_eq!(p.records()[0]["why"], "no-reason", "{what}");
+    }
+}
+
+#[test]
+fn the_plan_mode_other_commands_and_garbage_are_left_alone() {
+    let p = Fake::new(Os::Linux);
+    for agent in ["claude", "codex"] {
+        for (command, reason) in [
+            ("gh auth login", "Sign in"),
+            ("gsudo whoami", "Check the rights"),
+            ("az login", ""),
+        ] {
+            for event in ["PreToolUse", "PostToolUse"] {
+                assert_eq!(
+                    cli(
+                        &p,
+                        &["hook", agent],
+                        &call_of(agent, Some("plan"), event, command, reason)
+                    ),
+                    (0, String::new(), String::new()),
+                    "{agent} {event} {command}"
+                );
+            }
+        }
     }
     for input in [
         claude("PreToolUse", "git status", "Status"),

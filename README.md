@@ -191,7 +191,9 @@ What the hook does with a call:
 | When it lets the command go on | no output | no output | `{"decision":"allow"}` (approves nothing) |
 | When it denies | `permissionDecision: "deny"` with how to go on | the same | `{"decision":"deny"}` with how to go on |
 
-- In Claude Code's `plan` and `dontAsk` modes the hook does nothing.
+- In Claude Code's `plan` mode the hook does nothing. In the other modes (`default`, `acceptEdits`, `auto`, `dontAsk`,
+  `bypassPermissions`) it works the same: a command that you allowed ahead also gets its window, and waits for
+  Continue when its rule waits.
 - The hook sees the commands it can read in the text, also through `env`, `sudo`, `gsudo`, `timeout`,
   `nix develop --command`, `bash -c '…'`, `eval`, `cmd /c …`, `pwsh -Command '…'`, `Start-Process` and
   `Invoke-Expression`. Words in quotes, here-documents and comments are not commands, and what a script runs is not
@@ -356,7 +358,8 @@ ask-reason log --all --json # everything left, one JSON object per call
 - The hook only sees the command's text; what a script runs is not seen.
 - An agent that stops the hook at its timeout, or whose hook fails, lets the command go on: give the hook a timeout
   longer than the time to answer (and in Claude Code, `"onFailure": "block"`).
-- In Claude Code's `dontAsk` mode the hook does nothing: commands that you allowed ahead run without the window.
+- In Claude Code's `plan` mode the hook does nothing, but Claude Code can still run commands there (after a prompt, or
+  with the classifier of auto mode): those run without the window.
 - On Linux without WSL there is no window, only the log.
 
 ## Development

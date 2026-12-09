@@ -14,9 +14,9 @@ use crate::shell::Dialect;
 /// The longest call read from stdin; a longer one is let through as it is.
 pub const INPUT_MAX: u64 = 4 * 1024 * 1024;
 
-/// Permission modes in which the hook does nothing: nobody answers a window there (`plan` runs read-only commands,
-/// `dontAsk` denies what is not allowed).
-pub const QUIET_MODES: [&str; 2] = ["plan", "dontAsk"];
+/// The permission modes in which the hook does nothing: Claude Code's `plan` (and Codex's, should it send it). In every
+/// other mode (`default`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`) the hook does the same.
+pub const QUIET_MODES: [&str; 1] = ["plan"];
 
 /// The agent whose hook calls `ask-reason hook <agent>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,8 +106,8 @@ fn codex_command(v: &Value) -> Option<String> {
 }
 
 /// The shell command of `input` (the JSON the agent sends), `None` when the hook has nothing to do with it: another
-/// tool, another event, a quiet mode, or not a call at all. `windows`: the agent runs on Windows, where Codex's and agy's
-/// shell tools run PowerShell.
+/// tool, another event, the `plan` mode ([`QUIET_MODES`]), or not a call at all. agy's calls carry no mode. `windows`:
+/// the agent runs on Windows, where Codex's and agy's shell tools run PowerShell.
 pub fn parse(agent: HookAgent, input: &str, windows: bool) -> Option<Call> {
     let call: Value = serde_json::from_str(input).ok()?;
     match agent {
@@ -242,20 +242,30 @@ mod tests {
         .to_string()
     }
 
-    pub(crate) fn codex(event: &str, command: Value) -> String {
+    pub(crate) fn codex(event: &str, command: Value, mode: &str) -> String {
         json!({
             "session_id": "s2",
             "turn_id": "t",
             "cwd": "/w",
             "hook_event_name": event,
             "model": "m",
-            "permission_mode": "default",
+            "permission_mode": mode,
             "tool_name": "Bash",
             "tool_input": { "command": command },
             "tool_use_id": "call_1",
         })
         .to_string()
     }
+
+    /// The permission modes in which the hook works: all of Claude Code's but `plan` (Codex sends `default` or
+    /// `bypassPermissions`).
+    const MODES: [&str; 5] = [
+        "default",
+        "acceptEdits",
+        "auto",
+        "dontAsk",
+        "bypassPermissions",
+    ];
 
     pub(crate) fn agy(event: &str, tool: &str, command: &str, summary: &str) -> String {
         json!({
@@ -305,25 +315,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(failed.event, Event::Post, "after a command that failed");
-        for quiet in QUIET_MODES {
+        for event in ["PreToolUse", "PostToolUse"] {
             assert_eq!(
                 parse(
                     HookAgent::Claude,
-                    &claude("PreToolUse", "Bash", "gh auth login", "x", quiet),
+                    &claude(event, "Bash", "gh auth login", "x", "plan"),
                     false
                 ),
                 None,
-                "{quiet}"
+                "{event} in plan"
             );
+            for mode in MODES {
+                let c = parse(
+                    HookAgent::Claude,
+                    &claude(event, "Bash", "gh auth login", "x", mode),
+                    false,
+                );
+                assert_eq!(
+                    c.map(|c| (c.command, c.description)),
+                    Some((
+                        "gh auth login".to_owned(),
+                        Some(("x".to_owned(), ReasonSource::BashDescription))
+                    )),
+                    "{event} in {mode}"
+                );
+            }
         }
-        assert!(
-            parse(
-                HookAgent::Claude,
-                &claude("PreToolUse", "Bash", "x", "x", "bypassPermissions"),
-                false
-            )
-            .is_some()
-        );
         for other in [
             claude("PreToolUse", "Read", "x", "x", "default"),
             claude("UserPromptSubmit", "Bash", "x", "x", "default"),
@@ -339,7 +356,7 @@ mod tests {
     fn codex_calls() {
         let c = parse(
             HookAgent::Codex,
-            &codex("PreToolUse", json!("az login")),
+            &codex("PreToolUse", json!("az login"), "default"),
             true,
         )
         .unwrap();
@@ -348,14 +365,36 @@ mod tests {
         assert_eq!(c.tool_id.as_deref(), Some("call_1"));
         let c = parse(
             HookAgent::Codex,
-            &codex("PostToolUse", json!(["bash", "-lc", "gh auth login"])),
+            &codex(
+                "PostToolUse",
+                json!(["bash", "-lc", "gh auth login"]),
+                "bypassPermissions",
+            ),
             false,
         )
         .unwrap();
         assert_eq!(c.event, Event::Post);
         assert_eq!(c.command, "bash -lc 'gh auth login'");
-        let other = codex("PreToolUse", json!("x")).replace("\"Bash\"", "\"apply_patch\"");
+        let other =
+            codex("PreToolUse", json!("x"), "default").replace("\"Bash\"", "\"apply_patch\"");
         assert_eq!(parse(HookAgent::Codex, &other, false), None);
+        assert_eq!(
+            parse(
+                HookAgent::Codex,
+                &codex("PreToolUse", json!("az login"), "plan"),
+                false
+            ),
+            None,
+            "plan"
+        );
+        for mode in MODES {
+            let c = parse(
+                HookAgent::Codex,
+                &codex("PreToolUse", json!("az login"), mode),
+                false,
+            );
+            assert_eq!(c.map(|c| c.command), Some("az login".to_owned()), "{mode}");
+        }
     }
 
     #[test]

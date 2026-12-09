@@ -190,7 +190,9 @@ hook が呼び出しにすること:
 | コマンドを進めるとき | 何も出さない | 何も出さない | `{"decision":"allow"}` (何も許可しない) |
 | 断るとき | `permissionDecision: "deny"` と、どうするか | 同じ | `{"decision":"deny"}` と、どうするか |
 
-- Claude Code の `plan` と `dontAsk` のモードでは、hook は何もしません。
+- Claude Code の `plan` のモードでは、hook は何もしません。ほかのモード (`default`・`acceptEdits`・`auto`・`dontAsk`・
+  `bypassPermissions`) では同じに動きます。前もって許したコマンドにもウィンドウを出し、待つ規則なら「続ける」を
+  待ちます。
 - hook が見るのは、コマンドの字から読めるコマンドです。`env`・`sudo`・`gsudo`・`timeout`・`nix develop --command`・
   `bash -c '…'`・`eval`・`cmd /c …`・`pwsh -Command '…'`・`Start-Process`・`Invoke-Expression` の奥も見ます。引用符の
   中の語・here document・コメントはコマンドでなく、script の中で動くものは見えません。読めないコマンド (閉じていない
@@ -351,7 +353,8 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 - hook が見るのはコマンドの字だけです。script の中で動くものは見えません。
 - timeout で hook を止めたエージェントや、hook が落ちたエージェントは、コマンドを進めます。hook の timeout は答えを待つ
   時間より長くしてください (Claude Code では `"onFailure": "block"` も)。
-- Claude Code の `dontAsk` のモードでは hook は何もしません。前もって許したコマンドは、ウィンドウなしで動きます。
+- Claude Code の `plan` のモードでは hook は何もしません。それでも Claude Code はそこでコマンドを動かすことがあり
+  (許可の画面の後や、auto のモードの分類器が通したとき)、それはウィンドウなしで動きます。
 - WSL でない Linux ではウィンドウを出さず、記録だけです。
 
 ## 開発
