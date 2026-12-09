@@ -126,6 +126,8 @@ pub fn chips(req: &Request) -> Vec<Chip> {
     let mut out = Vec::new();
     if let Some(repo) = p.repo.as_deref().filter(|r| !r.is_empty()) {
         let text = match p.branch.as_deref().filter(|b| !b.is_empty()) {
+            // a detached head reads `(detached 0123abc)` already
+            Some(b) if b.starts_with('(') => format!("{} {}", line(repo), line(b)),
             Some(b) => format!("{} ({})", line(repo), line(b)),
             None => line(repo),
         };
@@ -415,6 +417,13 @@ mod tests {
         assert_eq!(v.command, "rm a<U+202E>txt.exe\nsecond line [2J");
         assert_eq!(v.chips[0].text, "o/app (main<U+200B>)");
         assert_eq!(v.ask, "Sign in<U+2066>");
+    }
+
+    #[test]
+    fn a_detached_head_in_the_repository_chip() {
+        let mut r = req();
+        r.place.branch = Some("(detached 3f65cc8)".into());
+        assert_eq!(chips(&r)[0].text, "o/app (detached 3f65cc8)");
     }
 
     #[test]

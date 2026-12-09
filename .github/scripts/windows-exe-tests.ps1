@@ -35,6 +35,9 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
   public static string Text(IntPtr h) { var s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
 }
 '@
@@ -95,7 +98,12 @@ function Shot-Rect([int] $x, [int] $y, [int] $w, [int] $h, [string] $name) {
   $x = [Math]::Max(0, $x); $y = [Math]::Max(0, $y)
   $bmp = [Drawing.Bitmap]::new($w, $h)
   $g = [Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new($w, $h))
+  # SRCCOPY | CAPTUREBLT: without CAPTUREBLT a layered window (the toast) is left out (CopyFromScreen takes no such flag)
+  $dst = $g.GetHdc()
+  $src = [W]::GetDC([IntPtr]::Zero)
+  [void][W]::BitBlt($dst, 0, 0, $w, $h, $src, $x, $y, 0x40CC0020)
+  [void][W]::ReleaseDC([IntPtr]::Zero, $src)
+  $g.ReleaseHdc($dst)
   $path = Join-Path $Out $name
   $bmp.Save($path, [Drawing.Imaging.ImageFormat]::Png)
   $g.Dispose(); $bmp.Dispose()
