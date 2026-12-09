@@ -107,9 +107,12 @@ Register the hook before **and** after each shell command. The hook after the co
 the window closes when the agent ends or after 10 minutes.
 
 > **Give the hook a timeout longer than the time to answer** (60 seconds; 90 below). An agent that stops a hook at its
-> timeout lets the command go on as if there were no hook. Claude Code's default timeout is 60 seconds.
+> timeout, or whose hook fails, lets the command go on as if there were no hook. In Claude Code (v2.1.295 or later),
+> `"onFailure": "block"` makes a hook that fails or times out block the command instead (then a missing
+> `ask-reason` blocks every shell command, too).
 
-Claude Code, in `~/.claude/settings.json`, in exec form (no shell reads the command):
+Claude Code, in `~/.claude/settings.json`, in exec form (no shell reads the command). After a command that fails,
+Claude Code calls `PostToolUseFailure` instead of `PostToolUse`:
 
 ```json
 {
@@ -117,10 +120,18 @@ Claude Code, in `~/.claude/settings.json`, in exec form (no shell reads the comm
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell",
-        "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 90 }]
+        "hooks": [
+          { "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 90, "onFailure": "block" }
+        ]
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 30 }]
+      }
+    ],
+    "PostToolUseFailure": [
       {
         "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 30 }]
@@ -181,9 +192,11 @@ What the hook does with a call:
 | When it denies | `permissionDecision: "deny"` with how to go on | the same | `{"decision":"deny"}` with how to go on |
 
 - In Claude Code's `plan` and `dontAsk` modes the hook does nothing.
-- The hook sees the commands it can read in the text, also through `env`, `sudo`, `timeout`, `nix develop --command`,
-  `bash -c '…'`, `eval` and `pwsh -Command '…'`. Words in quotes, here-documents and comments are not commands, and
-  what a script runs is not seen.
+- The hook sees the commands it can read in the text, also through `env`, `sudo`, `gsudo`, `timeout`,
+  `nix develop --command`, `bash -c '…'`, `eval`, `cmd /c …`, `pwsh -Command '…'`, `Start-Process` and
+  `Invoke-Expression`. Words in quotes, here-documents and comments are not commands, and what a script runs is not
+  seen. A command it cannot read (an unbalanced quote, a form it does not know) is denied when one of its words names
+  the program of a rule that waits, and let through otherwise.
 - It never exits 2 (which an agent reads as "block").
 
 ## Giving a reason
@@ -252,7 +265,7 @@ reads it on each call and never writes it.
 | `name` | (needed) | the rule's name; a default rule of the same name is replaced |
 | `match` | (needed) | an object, or a list of objects (any of them matches), with: |
 | `match.program` | (needed) | a file name, or a list of them; compared in any case, without `.exe` (`gh` matches `gh.exe`); a name with `.exe` matches only that file |
-| `match.args` | `[]` | the words that must follow the program (any case) |
+| `match.args` | `[]` | the words that must follow the program (any case); options before them, and their values, are skipped (`aws --profile dev sso login`) |
 | `match.contains` | `[]` | words that must each be among the arguments (`-Verb:RunAs` counts as `-Verb` and `RunAs`) |
 | `match.shell` | either | `bash` or `powershell`: the shell the command is read in |
 | `match.platform` | any | `windows`, `wsl` or `linux` |
@@ -285,7 +298,8 @@ az login
 ask-reason close --id "$id"
 ```
 
-`show --wait` waits for the answer and prints it after the id (`continue`, `stop` or `timeout`). Options:
+`show --wait` waits for the answer and prints it after the id (`continue`, `stop`, `timeout`, or `no-window` when no
+window could open). Options:
 
 | Option | Meaning |
 | --- | --- |
@@ -321,6 +335,7 @@ ask-reason log --all --json # everything left, one JSON object per call
 | 1 | the window could not open; `hook` with wrong arguments (never 2) |
 | 2 | wrong arguments; errors in the rules file (`rules`) |
 | 3 | `run --wait`, `show --wait`: Stop, or no answer in time |
+| 126 | `run`: the command was found but could not start |
 | 127 | the command, or `ask-reason.exe` (from WSL), was not found |
 
 ## Environment variables
@@ -339,8 +354,9 @@ ask-reason log --all --json # everything left, one JSON object per call
 - **A confirmation screen without ask-reason's window is the sign.** Deny it: a command the hook did not see (inside a
   script, typed into a running session) or a program that is not an agent may be behind it.
 - The hook only sees the command's text; what a script runs is not seen.
-- An agent that stops the hook at its timeout lets the command go on: give the hook a timeout longer than the time to
-  answer.
+- An agent that stops the hook at its timeout, or whose hook fails, lets the command go on: give the hook a timeout
+  longer than the time to answer (and in Claude Code, `"onFailure": "block"`).
+- In Claude Code's `dontAsk` mode the hook does nothing: commands that you allowed ahead run without the window.
 - On Linux without WSL there is no window, only the log.
 
 ## Development

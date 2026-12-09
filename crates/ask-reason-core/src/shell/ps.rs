@@ -346,8 +346,16 @@ impl Lexer<'_> {
                     break;
                 }
             } else if c == '[' {
-                self.skip_brackets()?;
-                literal = false;
+                let at = self.i;
+                if self.skip_brackets().is_some() {
+                    literal = false;
+                } else if at > start {
+                    // a `[` inside a bare word that never closes is a character of it (`a[b`)
+                    self.i = at + c.len_utf8();
+                    value.push(c);
+                } else {
+                    return None;
+                }
             } else if c == '@' && self.peek(1) == Some('{') {
                 // `[ordered]@{ … }`, `[pscustomobject]@{ … }`
                 self.i += 1;
@@ -718,6 +726,12 @@ mod tests {
         assert_eq!(inner.words[0].value, "hc");
         let (a, b) = inner.words[1].span.unwrap();
         assert_eq!(&src[a..b], "exec");
+    }
+
+    #[test]
+    fn an_open_bracket_inside_a_bare_word() {
+        assert_eq!(programs("echo a[b; gsudo whoami"), vec!["echo", "gsudo"]);
+        assert_eq!(parse("echo a[b").unwrap()[0].words[1].value, "a[b");
     }
 
     #[test]

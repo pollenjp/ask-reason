@@ -54,6 +54,12 @@ pub fn window_process(payload: &str) -> Result<Process, String> {
     let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
     let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
     let env = environment(payload);
+    // not the caller's directory: Windows keeps a process's current directory from being removed or renamed, and a
+    // window may stay for minutes (a worktree could not be removed meanwhile)
+    let dir = std::env::var("SystemRoot")
+        .map(|r| format!("{r}\\System32"))
+        .unwrap_or_else(|_| "C:\\Windows\\System32".to_owned());
+    let dir_w: Vec<u16> = dir.encode_utf16().chain([0]).collect();
     let start = |flags: PROCESS_CREATION_FLAGS,
                  line: &mut Vec<u16>|
      -> windows::core::Result<PROCESS_INFORMATION> {
@@ -62,7 +68,7 @@ pub fn window_process(payload: &str) -> Result<Process, String> {
             ..Default::default()
         };
         let mut pi = PROCESS_INFORMATION::default();
-        // SAFETY: the strings and the environment block are NUL-terminated and live across the call; no handle is
+        // SAFETY: the strings, the directory and the environment block are NUL-terminated and live across the call; no handle is
         // inherited (bInheritHandles false).
         unsafe {
             CreateProcessW(
@@ -73,7 +79,7 @@ pub fn window_process(payload: &str) -> Result<Process, String> {
                 false,
                 flags,
                 Some(env.as_ptr() as *const std::ffi::c_void),
-                PCWSTR::null(),
+                PCWSTR(dir_w.as_ptr()),
                 &si,
                 &mut pi,
             )?;

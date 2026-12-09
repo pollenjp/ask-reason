@@ -153,7 +153,8 @@ pub fn show(exe: &Path, req: &Request) -> Shown {
 /// Opens the window of `req` (which waits) through `exe` and returns its answer.
 pub fn ask(exe: &Path, req: &Request) -> Asked {
     let json = req.to_json();
-    let limit = Duration::from_secs(req.timeout + 30);
+    // past the time to answer, a little: a hook's timeout (90 s in the README) must not run out first
+    let limit = Duration::from_secs(req.timeout + 15);
     match run_exe(exe, &["show", "--payload-env"], Some(&json), limit) {
         Err(e) => Asked::No(NoWindow::Failed(e)),
         Ok(o) => {

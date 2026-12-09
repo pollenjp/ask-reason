@@ -243,6 +243,8 @@ impl Lexer<'_> {
                         self.flush(&mut c);
                     }
                 }
+                // `(a)`: a case pattern's optional opening parenthesis, no subshell
+                b'(' if c.case.last() == Some(&Case::Pattern) && c.words.is_empty() => self.i += 1,
                 b'(' => self.open(&mut c)?,
                 b')' => {
                     if c.case.last() == Some(&Case::Pattern) {
@@ -937,6 +939,16 @@ mod tests {
         let src = "case \"$1\" in\n  ssh|scp) echo remote ;;\n  (git) git fetch ;;\n  *) ls ;;\nesac\npwd";
         assert_eq!(programs(src), vec!["echo", "git", "ls", "pwd"]);
         assert_eq!(programs("case x in ssh) ssh h;; esac"), vec!["ssh"]);
+    }
+
+    #[test]
+    fn a_case_pattern_with_its_opening_parenthesis_inside_a_substitution() {
+        let src = "x=$(case $y in (a) echo a;; esac); gsudo whoami";
+        assert_eq!(programs(src), vec!["echo", "gsudo"]);
+        assert_eq!(
+            programs("case $y in (a|b) ls;; esac; pwd"),
+            vec!["ls", "pwd"]
+        );
     }
 
     #[test]

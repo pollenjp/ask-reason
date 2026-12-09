@@ -112,6 +112,46 @@ fn powershell_text(words: &[Word], i: usize, windows_powershell: bool) -> Resolv
     Resolved::Nothing
 }
 
+/// The parameters of Start-Process that take no value.
+const START_PROCESS_SWITCHES: &[&str] = &[
+    "-wait",
+    "-passthru",
+    "-nonewwindow",
+    "-usenewenvironment",
+    "-loaduserprofile",
+];
+
+/// The index of the program that Start-Process starts (its words from `i`): the value of `-FilePath` (`-Path`, `-PSPath`,
+/// or a prefix of `-FilePath`), else the first word that is not a parameter or a parameter's value.
+fn start_process_target(words: &[Word], mut i: usize) -> Option<usize> {
+    while let Some(w) = words.get(i) {
+        if !w.literal {
+            return None;
+        }
+        let v = w.value.to_ascii_lowercase();
+        if !v.starts_with('-') || v.len() < 2 {
+            return Some(i);
+        }
+        let name = v.split(':').next().unwrap_or(&v);
+        let file = (name.len() >= 3 && "-filepath".starts_with(name))
+            || name == "-path"
+            || name == "-pspath";
+        if file {
+            return if v.contains(':') {
+                None
+            } else {
+                words.get(i + 1).map(|_| i + 1)
+            };
+        }
+        i += if START_PROCESS_SWITCHES.contains(&name) || v.contains(':') {
+            1
+        } else {
+            2
+        };
+    }
+    None
+}
+
 /// What the simple command `words` runs, looking from `from` through leading assignments, wrappers, environment
 /// runners and shells' command strings; and the indexes of the wrappers looked through, in order.
 pub fn resolve(words: &[Word], from: usize) -> (Vec<usize>, Resolved) {
@@ -277,18 +317,22 @@ pub fn resolve(words: &[Word], from: usize) -> (Vec<usize>, Resolved) {
             }
             "direnv" if next(1) == Some("exec") => i + 3,
             "bash" | "sh" | "zsh" | "dash" | "ksh" | "mksh" | "ash" => {
-                // `-c` (alone or among other letters: `-lc`, `-ec`), then the command string
+                // `-c` (alone or among other letters: `-lc`, `-ec`), then the command string; the value of `-o`
+                // (`-o pipefail`, also at the end of a group: `-euo pipefail`) and of the rc file is skipped
                 let mut k = i + 1;
                 let mut command = false;
                 while let Some(o) = words.get(k) {
                     let v = o.value.as_str();
-                    if !v.starts_with('-') || v == "-" || v == "--" {
+                    let group = (v.starts_with('-') || v.starts_with('+')) && !v.starts_with("--");
+                    if !(group || v.starts_with("--")) || v.len() < 2 || v == "--" {
                         break;
                     }
-                    if !v.starts_with("--") && v.contains('c') {
+                    if group && v.contains('c') {
                         command = true;
                     }
-                    k += 1;
+                    let valued =
+                        (group && v.ends_with(['o', 'O'])) || v == "--rcfile" || v == "--init-file";
+                    k += if valued { 2 } else { 1 };
                 }
                 return match words.get(k) {
                     Some(c) if command && c.literal => {
@@ -298,12 +342,49 @@ pub fn resolve(words: &[Word], from: usize) -> (Vec<usize>, Resolved) {
                     _ => (wrappers, Resolved::At(at)),
                 };
             }
-            "eval" => {
+            "eval" | "iex" | "invoke-expression" => {
                 wrappers.push(at);
+                let dialect = if name == "eval" {
+                    Dialect::Sh
+                } else {
+                    Dialect::Ps
+                };
                 return match joined(words.get(i + 1..).unwrap_or(&[])) {
-                    Some(text) => (wrappers, Resolved::Text(text, Dialect::Sh)),
+                    Some(text) => (wrappers, Resolved::Text(text, dialect)),
                     None => (wrappers, Resolved::Nothing),
                 };
+            }
+            "cmd" => {
+                // cmd.exe's switches, then `/c` or `/k` and the command line (read as Bash reads it: near enough for
+                // the programs it names)
+                let mut k = i + 1;
+                while let Some(o) = words.get(k) {
+                    let v = o.value.to_ascii_lowercase();
+                    if v == "/c" || v == "/k" {
+                        return match joined(words.get(k + 1..).unwrap_or(&[])) {
+                            Some(text) if !text.is_empty() => {
+                                wrappers.push(at);
+                                (wrappers, Resolved::Text(text, Dialect::Sh))
+                            }
+                            _ => (wrappers, Resolved::At(at)),
+                        };
+                    }
+                    if !v.starts_with('/') {
+                        break;
+                    }
+                    k += 1;
+                }
+                return (wrappers, Resolved::At(at));
+            }
+            "start-process" | "saps" => {
+                // PowerShell's Start-Process starts the program of `-FilePath` (or its first word without a name)
+                match start_process_target(words, i + 1) {
+                    Some(t) => {
+                        wrappers.push(at);
+                        return (wrappers, Resolved::At(t));
+                    }
+                    None => return (wrappers, Resolved::At(at)),
+                }
             }
             "pwsh" | "powershell" => {
                 return match powershell_text(words, i + 1, name == "powershell") {
@@ -383,6 +464,75 @@ mod tests {
             assert_eq!(w, wrappers, "{src}");
             assert_eq!(t.as_deref(), Some(target), "{src}");
         }
+    }
+
+    #[test]
+    fn cmd_bash_options_start_process_and_invoke_expression() {
+        for (src, wrappers, target) in [
+            ("cmd /c gsudo whoami", vec!["cmd"], "text: gsudo whoami"),
+            (
+                "cmd.exe /d /s /c \"gsudo net stop x\"",
+                vec!["cmd"],
+                "text: gsudo net stop x",
+            ),
+            (
+                "bash -o pipefail -c 'gsudo whoami'",
+                vec!["bash"],
+                "text: gsudo whoami",
+            ),
+            (
+                "bash -euo pipefail -c 'gh auth login'",
+                vec!["bash"],
+                "text: gh auth login",
+            ),
+            (
+                "bash --rcfile x -c 'az login'",
+                vec!["bash"],
+                "text: az login",
+            ),
+        ] {
+            let (w, t) = sh_resolve(src);
+            assert_eq!(w, wrappers, "{src}");
+            assert_eq!(t.as_deref(), Some(target), "{src}");
+        }
+        assert_eq!(sh_resolve("cmd").1.as_deref(), Some("cmd"));
+        let ps_resolve = |src: &str| {
+            let s = &ps::parse(src).unwrap()[0];
+            let (wrappers, r) = resolve(&s.words, 0);
+            let names: Vec<String> = wrappers
+                .iter()
+                .map(|&i| program_name(&s.words[i].value))
+                .collect();
+            let target = match r {
+                Resolved::At(i) => Some(program_name(&s.words[i].value)),
+                Resolved::Text(t, d) => Some(format!("{d:?}: {t}")),
+                Resolved::Nothing => None,
+            };
+            (names, target)
+        };
+        assert_eq!(
+            ps_resolve("Start-Process gsudo -ArgumentList 'net stop x'"),
+            (vec!["start-process".to_owned()], Some("gsudo".to_owned()))
+        );
+        assert_eq!(
+            ps_resolve("Start-Process -Wait -FilePath C:\\bin\\gsudo.exe -Verb RunAs"),
+            (vec!["start-process".to_owned()], Some("gsudo".to_owned()))
+        );
+        assert_eq!(
+            ps_resolve("saps -WindowStyle Hidden notepad"),
+            (vec!["saps".to_owned()], Some("notepad".to_owned()))
+        );
+        assert_eq!(
+            ps_resolve("iex 'gsudo whoami'"),
+            (vec!["iex".to_owned()], Some("Ps: gsudo whoami".to_owned()))
+        );
+        assert_eq!(
+            ps_resolve("Invoke-Expression \"az login\""),
+            (
+                vec!["invoke-expression".to_owned()],
+                Some("Ps: az login".to_owned())
+            )
+        );
     }
 
     #[test]

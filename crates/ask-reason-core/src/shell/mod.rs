@@ -205,7 +205,7 @@ mod tests {
                 Dialect::Sh,
                 "pwsh -NoProfile -Command 'Start-Process x -Verb RunAs'"
             ),
-            vec!["pwsh", "start-process"]
+            vec!["pwsh", "start-process", "x"]
         );
         assert_eq!(
             programs(Dialect::Ps, "gsudo net stop spooler"),
@@ -239,7 +239,7 @@ mod tests {
         );
         assert_eq!(
             names(&["powershell", "-Command", "Start-Process x -Verb RunAs"]),
-            vec!["powershell", "start-process"]
+            vec!["powershell", "start-process", "x"]
         );
         assert_eq!(names(&["env", "A=1 B", "az", "login"]), vec!["env", "az"]);
     }

@@ -585,13 +585,15 @@ fn show(
         place_of(p, o.cwd.as_deref()),
         &command,
     );
+    // by default the nearest caller that is not a shell: a shell may be gone right after `show` returns (Git Bash runs a
+    // Windows program from a stub process that ends with it)
     let watch = match o.pid {
         Some(pid) => Some(Proc {
             pid,
             started: 0,
             name: String::new(),
         }),
-        None => p.parent(),
+        None => p.ancestor(&[], true).or_else(|| p.parent()),
     };
     show_request(&req, watch.as_ref(), p, out, err, true)
 }
@@ -836,19 +838,101 @@ fn seen(inv: &Invocation) -> String {
     words.join(" ")
 }
 
+/// The request of a call of the hook, for `rule`.
+fn hook_request(
+    p: &dyn Platform,
+    call: &hook::Call,
+    rule: &Rule,
+    reason: (Option<String>, Option<ReasonSource>),
+    agent_proc: Option<&Proc>,
+    command: &str,
+) -> Request {
+    let a = Asking {
+        rule: Some(rule.name.clone()),
+        kind: rule.kind,
+        ask: rule.ask.clone(),
+        where_: rule.where_text(),
+        wait: rule.wait,
+        display: rule.display,
+    };
+    let caller = Caller {
+        agent: call.agent.agent(),
+        pid: agent_proc.map(|a| a.pid),
+        session: call.session.clone(),
+        terminal: p.env("HC_TERMINAL_ID").filter(|t| !t.is_empty()),
+    };
+    request_of(
+        p,
+        hook::window_id(call),
+        Trigger::Hook,
+        p.epoch(),
+        a,
+        request::WAIT_SECONDS,
+        reason,
+        caller,
+        place_of(p, call.cwd.as_deref()),
+        command,
+    )
+}
+
+/// A command that the lexer cannot follow (an unbalanced quote or bracket, or a form it does not know): denied when
+/// one of its words names the program of a rule that waits (the hook cannot tell whether it runs it), else let through.
+fn unreadable(p: &dyn Platform, lang: Lang, call: &hook::Call, rules: &[Rule]) -> Option<String> {
+    let os = p.os();
+    let words = call
+        .command
+        .split(|c: char| c.is_whitespace() || ";|&(){}<>'\"`$=,".contains(c))
+        .filter(|w| !w.is_empty());
+    for w in words {
+        let name = program_name(w);
+        let file = shell::file_name(w);
+        let named = |r: &&Rule| {
+            r.wait
+                && r.matches.iter().any(|m| {
+                    m.platform.is_none_or(|x| x == os)
+                        && m.program.iter().any(|x| {
+                            if x.ends_with(".exe") {
+                                *x == file
+                            } else {
+                                *x == name
+                            }
+                        })
+                })
+        };
+        if let Some(rule) = rules.iter().find(named) {
+            let command = mask::mask_line(&call.command);
+            let req = hook_request(p, call, rule, (None, None), None, &command);
+            append(
+                p,
+                &log::line(&Start::of(
+                    &req,
+                    &command,
+                    Started::Denied,
+                    Some("unreadable"),
+                )),
+            );
+            return Some(hook::deny(
+                call.agent,
+                &messages::unreadable(lang, &rule.name, &name),
+            ));
+        }
+    }
+    hook::pass(call.agent)
+}
+
 /// The hook before a command.
 fn before(p: &dyn Platform, lang: Lang, call: &hook::Call, err: &mut dyn Write) -> Option<String> {
     let agent = call.agent;
     if call.command.trim().is_empty() {
         return hook::pass(agent);
     }
-    let Some(invs) = shell::invocations(call.dialect, &call.command) else {
-        return hook::pass(agent);
-    };
     let rules = load_rules(p);
     if !rules.errors.is_empty() {
         let _ = writeln!(err, "{}", messages::rules_errors(lang, rules.errors.len()));
     }
+    let Some(invs) = shell::invocations(call.dialect, &call.command) else {
+        return unreadable(p, lang, call, &rules.rules);
+    };
     let hits = rules::find(&rules.rules, &invs, p.os());
     let Some(hit) = rules::primary(&hits) else {
         return hook::pass(agent);
@@ -868,34 +952,10 @@ fn before(p: &dyn Platform, lang: Lang, call: &hook::Call, err: &mut dyn Write) 
     let missing = reason.0.is_none();
     let epoch = p.epoch();
     let agent_proc = p.ancestor(agent.agent().process_names(), true);
-    let caller = Caller {
-        agent: agent.agent(),
-        pid: agent_proc.as_ref().map(|a| a.pid),
-        session: call.session.clone(),
-        terminal: p.env("HC_TERMINAL_ID").filter(|t| !t.is_empty()),
-    };
     let command = mask::mask_line(&call.command);
-    let a = Asking {
-        rule: Some(rule.name.clone()),
-        kind: rule.kind,
-        ask: rule.ask.clone(),
-        where_: rule.where_text(),
-        wait: rule.wait,
-        display: rule.display,
-    };
-    let req = request_of(
-        p,
-        hook::window_id(call),
-        Trigger::Hook,
-        epoch,
-        a,
-        request::WAIT_SECONDS,
-        reason,
-        caller,
-        place_of(p, call.cwd.as_deref()),
-        &command,
-    );
-    if missing && rule.require_reason {
+    let req = hook_request(p, call, rule, reason, agent_proc.as_ref(), &command);
+    // one rule that needs a reason is enough (the window shows the rule that waits)
+    if let Some(needing) = rules::needs_reason(&hits).filter(|_| missing) {
         append(
             p,
             &log::line(&Start::of(
@@ -905,10 +965,16 @@ fn before(p: &dyn Platform, lang: Lang, call: &hook::Call, err: &mut dyn Write) 
                 Some("no-reason"),
             )),
         );
-        let ask = text::normalize(rule.ask.get(lang));
+        let ask = text::normalize(needing.rule.ask.get(lang));
         return Some(hook::deny(
             agent,
-            &messages::no_reason(lang, call.dialect, &rule.name, &ask, &seen(&invs[hit.at])),
+            &messages::no_reason(
+                lang,
+                call.dialect,
+                &needing.rule.name,
+                &ask,
+                &seen(&invs[needing.at]),
+            ),
         ));
     }
     if req.wait {

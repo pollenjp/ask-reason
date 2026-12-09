@@ -165,6 +165,22 @@ pub fn no_window(lang: Lang, rule: &str, why: &str) -> String {
     }
 }
 
+/// The denial of a command that the hook cannot read, and that names a program of a rule that waits.
+pub fn unreadable(lang: Lang, rule: &str, program: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "{PREFIX}this command could not be read (an unbalanced quote or bracket, or a form ask-reason does not know), \
+             and it may run {program}, which needs the user's answer in ask-reason's window (rule {rule}). Write it more \
+             simply (quotes and brackets closed, one command per line) and run it again."
+        ),
+        Lang::Ja => format!(
+            "{PREFIX}このコマンドを読めませんでした (閉じていない引用符や括弧か、ask-reason の知らない形)。{program} を動かす\
+             かもしれず、それは ask-reason のウィンドウでユーザーの答えを要します (規則 {rule})。引用符と括弧を閉じ、1 行に\
+             1 つのコマンドにして、打ち直してください。"
+        ),
+    }
+}
+
 /// Why no window opened: on Linux without WSL.
 pub fn unsupported(lang: Lang) -> &'static str {
     match lang {

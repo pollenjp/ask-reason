@@ -638,18 +638,7 @@ impl Match {
         if !program {
             return false;
         }
-        let lower = |k: usize| {
-            inv.args
-                .get(k)
-                .filter(|w| w.literal)
-                .map(|w| w.value.to_lowercase())
-        };
-        if self
-            .args
-            .iter()
-            .enumerate()
-            .any(|(k, want)| lower(k).as_deref() != Some(want.as_str()))
-        {
+        if !self.args_follow(inv) {
             return false;
         }
         self.contains.iter().all(|want| {
@@ -658,6 +647,37 @@ impl Match {
                 v == *want || v.split([':', '=']).any(|part| part == want)
             })
         })
+    }
+
+    /// Whether the rule's `args` follow the program: the words that are not options, from the first of them, or from a
+    /// later one when every word before it may be the value of an option (`aws --profile dev sso login`,
+    /// `gcloud --project x auth login`).
+    fn args_follow(&self, inv: &Invocation) -> bool {
+        if self.args.is_empty() {
+            return true;
+        }
+        // the words that are not options, and whether each comes right after an option (it may be the option's value)
+        let mut words: Vec<(Option<String>, bool)> = Vec::new();
+        let mut after_option = false;
+        for w in &inv.args {
+            let v = w.value.to_lowercase();
+            if w.literal && v.len() > 1 && v.starts_with('-') {
+                after_option = !v.contains('=');
+                continue;
+            }
+            words.push((w.literal.then_some(v), after_option));
+            after_option = false;
+        }
+        let fits = |start: usize| {
+            self.args.iter().enumerate().all(|(k, want)| {
+                words
+                    .get(start + k)
+                    .is_some_and(|(v, _)| v.as_deref() == Some(want))
+            })
+        };
+        (0..words.len().max(1))
+            .take_while(|&s| s == 0 || words[s - 1].1)
+            .any(fits)
     }
 
     /// The match as a short text: `gh auth login`, `Start-Process/start/saps … runas (PowerShell)`.
@@ -696,18 +716,25 @@ pub struct Hit<'a> {
     pub at: usize,
 }
 
-/// Every pair of an invocation and the first rule that it matches, in the order of the invocations.
+/// Every pair of an invocation and a rule that it matches, in the order of the invocations, then of the rules: an
+/// invocation that matches several rules (a rule of the file over a default one) gives a hit for each, so that the
+/// most careful of them decides ([`primary`], [`needs_reason`]).
 pub fn find<'a>(rules: &'a [Rule], invocations: &[Invocation], os: Os) -> Vec<Hit<'a>> {
     invocations
         .iter()
         .enumerate()
-        .filter_map(|(at, inv)| {
+        .flat_map(|(at, inv)| {
             rules
                 .iter()
-                .find(|r| r.matches.iter().any(|m| m.matches(inv, os)))
-                .map(|rule| Hit { rule, at })
+                .filter(move |r| r.matches.iter().any(|m| m.matches(inv, os)))
+                .map(move |rule| Hit { rule, at })
         })
         .collect()
+}
+
+/// The first hit whose rule needs a reason: one rule that needs it is enough.
+pub fn needs_reason<'a, 'b>(hits: &'b [Hit<'a>]) -> Option<&'b Hit<'a>> {
+    hits.iter().find(|h| h.rule.require_reason)
 }
 
 /// The hit that decides the window: the first that waits, else the first window, else the first.
@@ -831,12 +858,54 @@ mod tests {
             ("start notepad", Dialect::Ps, Os::Windows),
             ("Start-Process notepad", Dialect::Ps, Os::Windows),
             ("start x -Verb RunAs", Dialect::Sh, Os::Windows),
-            ("gcloud --project p auth login", Dialect::Sh, Os::Linux),
             ("$GH auth login", Dialect::Sh, Os::Linux),
             ("# gsudo x", Dialect::Ps, Os::Windows),
         ] {
             assert_eq!(hit(src, d, os), None, "{src}");
         }
+    }
+
+    #[test]
+    fn options_before_the_words_of_a_rule() {
+        for (src, want) in [
+            ("aws --profile dev sso login", Some("aws-sso-login")),
+            ("aws --profile=dev sso login", Some("aws-sso-login")),
+            ("gcloud --project x auth login", Some("gcloud-auth-login")),
+            ("gh --repo o/r auth login", Some("gh-auth-login")),
+            ("gh pr create --title auth login", None),
+            ("az account login", None),
+        ] {
+            assert_eq!(hit(src, Dialect::Sh, Os::Linux).as_deref(), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_rule_of_the_file_wins_over_a_default_rule() {
+        let file = parse_file(
+            r#"{"rules": [
+                {"name": "gh-anything", "match": {"program": "gh"}, "wait": true, "require-reason": false},
+                {"name": "quiet-gsudo", "match": {"program": "gsudo"}, "wait": true, "require-reason": false}
+            ]}"#,
+        );
+        assert!(file.errors.is_empty(), "{:?}", file.errors);
+        let mut rules = defaults();
+        rules.retain(|r| r.name != "gsudo");
+        rules.extend(file.rules);
+        let invs = invocations(Dialect::Sh, "gh auth login").unwrap();
+        let hits = find(&rules, &invs, Os::Linux);
+        assert_eq!(hits.len(), 2, "both rules");
+        assert_eq!(
+            primary(&hits).unwrap().rule.name,
+            "gh-anything",
+            "the one that waits"
+        );
+        assert_eq!(
+            needs_reason(&hits).unwrap().rule.name,
+            "gh-auth-login",
+            "one rule that needs a reason is enough"
+        );
+        let invs = invocations(Dialect::Ps, "gsudo whoami").unwrap();
+        assert!(needs_reason(&find(&rules, &invs, Os::Windows)).is_none());
     }
 
     #[test]

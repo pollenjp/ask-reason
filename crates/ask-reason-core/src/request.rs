@@ -228,10 +228,18 @@ impl Request {
     }
 }
 
-/// An id that names Windows objects and files safely: 1 to 64 of `[A-Za-z0-9._-]`, not starting with `.`.
+/// An id that names Windows objects and files safely: 1 to 64 of `[A-Za-z0-9._-]`, not starting with `.`, and not a
+/// name that Windows keeps for a device (`NUL`, `CON`, `COM1`, … also with an extension: `nul.json` is the device).
 pub fn valid_id(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
     (1..=64).contains(&id.len())
         && !id.starts_with('.')
+        && !device
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -305,10 +313,31 @@ mod tests {
 
     #[test]
     fn ids() {
-        for ok in ["h0123", "20261209T210315-42-7", "a.b_c-d", &"x".repeat(64)] {
+        for ok in [
+            "h0123",
+            "20261209T210315-42-7",
+            "a.b_c-d",
+            &"x".repeat(64),
+            "com0",
+            "console",
+            "nullish",
+        ] {
             assert!(valid_id(ok), "{ok}");
         }
-        for bad in ["", ".x", "a b", "a/b", "a\\b", "日本", &"x".repeat(65)] {
+        for bad in [
+            "",
+            ".x",
+            "a b",
+            "a/b",
+            "a\\b",
+            "日本",
+            &"x".repeat(65),
+            "nul",
+            "CON",
+            "com1",
+            "LPT9.x",
+            "aux.json",
+        ] {
             assert!(!valid_id(bad), "{bad}");
         }
     }

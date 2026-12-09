@@ -84,7 +84,8 @@ fn text(v: Option<&Value>) -> Option<String> {
 fn event_of(name: Option<&Value>) -> Option<Event> {
     match name.and_then(Value::as_str) {
         None | Some("PreToolUse") => Some(Event::Pre),
-        Some("PostToolUse") => Some(Event::Post),
+        // Claude Code calls PostToolUseFailure after a command that failed (exited with an error)
+        Some("PostToolUse" | "PostToolUseFailure") => Some(Event::Post),
         Some(_) => None,
     }
 }
@@ -297,6 +298,13 @@ mod tests {
         .unwrap();
         assert_eq!((p.event, p.dialect), (Event::Post, Dialect::Ps));
         assert_eq!(p.description, None);
+        let failed = parse(
+            HookAgent::Claude,
+            &claude("PostToolUseFailure", "Bash", "gsudo x", "", "default"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(failed.event, Event::Post, "after a command that failed");
         for quiet in QUIET_MODES {
             assert_eq!(
                 parse(

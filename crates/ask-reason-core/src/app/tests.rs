@@ -586,7 +586,11 @@ fn show_prints_its_id_and_the_answer() {
         "",
     );
     assert_eq!((code, out.as_str()), (0, "abc\n"));
-    assert!(p.calls().contains(&"show abc Window watch=99".to_owned()));
+    assert!(
+        p.calls().contains(&"show abc Window watch=4242".to_owned()),
+        "the nearest caller that is not a shell: {:?}",
+        p.calls()
+    );
     assert!(open_note(&p.state(), "abc").exists());
     let (code, _, _) = cli(&p, &["close", "--id", "abc"], "");
     assert_eq!(code, 0);
@@ -679,6 +683,85 @@ fn help_version_skill_and_rules() {
         out.contains("windows-sudo") && out.contains("sudo (Windows) | sudo.exe (WSL)"),
         "{out}"
     );
+}
+
+#[test]
+fn an_unreadable_command_that_names_a_waiting_program_is_denied() {
+    let p = Fake::new(Os::Windows);
+    let input = json!({
+        "session_id": "s",
+        "hook_event_name": "PreToolUse",
+        "permission_mode": "default",
+        "tool_name": "PowerShell",
+        "tool_input": { "command": "Write-Output @'\nx; gsudo whoami", "description": "x" },
+        "tool_use_id": "t",
+    })
+    .to_string();
+    let (code, out, _) = cli(&p, &["hook", "claude"], &input);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    let why = v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        why.contains("could not be read") && why.contains("gsudo"),
+        "{why}"
+    );
+    assert_eq!(p.records()[0]["why"], "unreadable");
+    // a command that cannot be read and names no waiting program goes on
+    let (_, out, _) = cli(
+        &p,
+        &["hook", "claude"],
+        &claude("PreToolUse", "echo 'gh auth login", "x"),
+    );
+    assert_eq!(out, "");
+}
+
+#[test]
+fn the_hook_after_a_failed_command_closes_the_window() {
+    let p = Fake::new(Os::Linux);
+    cli(
+        &p,
+        &["hook", "claude"],
+        &claude("PreToolUse", "gh auth login", "Sign in"),
+    );
+    let id = p.last().id;
+    cli(
+        &p,
+        &["hook", "claude"],
+        &claude("PostToolUseFailure", "gh auth login", "Sign in"),
+    );
+    assert!(
+        p.calls().contains(&format!("close {id}")),
+        "{:?}",
+        p.calls()
+    );
+}
+
+#[test]
+fn a_rule_that_needs_a_reason_counts_when_another_decides_the_window() {
+    let p = Fake::new(Os::Windows);
+    p.rules_file(
+        r#"{"rules": [
+            {"name": "gsudo", "match": {"program": "gsudo"}, "kind": "uac", "wait": true, "require-reason": false},
+            {"name": "terraform-apply", "match": {"program": "terraform", "args": ["apply"]}}
+        ]}"#,
+    );
+    let input = json!({
+        "session_id": "s",
+        "hook_event_name": "PreToolUse",
+        "permission_mode": "default",
+        "tool_name": "PowerShell",
+        "tool_input": { "command": "gsudo whoami; terraform apply" },
+        "tool_use_id": "t",
+    })
+    .to_string();
+    let (_, out, _) = cli(&p, &["hook", "claude"], &input);
+    assert!(
+        out.contains("terraform-apply") && out.contains("\"deny\""),
+        "{out}"
+    );
+    assert!(!p.calls().iter().any(|c| c.starts_with("ask")));
 }
 
 #[test]

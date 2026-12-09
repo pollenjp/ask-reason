@@ -106,9 +106,12 @@ hook は、シェルのコマンドの前**と**後に登録します。後の h
 エージェントが終わるか 10 分たつと閉じます。
 
 > **hook の timeout は、答えを待つ時間 (60 秒) より長くしてください** (下の例は 90 秒)。timeout で hook を止めた
-> エージェントは、hook が無かったかのようにコマンドを進めます。Claude Code の既定の timeout は 60 秒です。
+> エージェントや、hook が落ちたエージェントは、hook が無かったかのようにコマンドを進めます。Claude Code (v2.1.295 から) は
+> `"onFailure": "block"` で、落ちた・時間切れの hook でコマンドを止められます (そのときは ask-reason が無いと、どのシェルの
+> コマンドも止まります)。
 
-Claude Code は `~/.claude/settings.json` に、exec の形で書きます (シェルがコマンドを読みません):
+Claude Code は `~/.claude/settings.json` に、exec の形で書きます (シェルがコマンドを読みません)。失敗したコマンドの後、
+Claude Code は `PostToolUse` の代わりに `PostToolUseFailure` を呼びます:
 
 ```json
 {
@@ -116,10 +119,18 @@ Claude Code は `~/.claude/settings.json` に、exec の形で書きます (シ�
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell",
-        "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 90 }]
+        "hooks": [
+          { "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 90, "onFailure": "block" }
+        ]
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 30 }]
+      }
+    ],
+    "PostToolUseFailure": [
       {
         "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 30 }]
@@ -180,9 +191,10 @@ hook が呼び出しにすること:
 | 断るとき | `permissionDecision: "deny"` と、どうするか | 同じ | `{"decision":"deny"}` と、どうするか |
 
 - Claude Code の `plan` と `dontAsk` のモードでは、hook は何もしません。
-- hook が見るのは、コマンドの字から読めるコマンドです。`env`・`sudo`・`timeout`・`nix develop --command`・
-  `bash -c '…'`・`eval`・`pwsh -Command '…'` の奥も見ます。引用符の中の語・here document・コメントはコマンドでなく、
-  script の中で動くものは見えません。
+- hook が見るのは、コマンドの字から読めるコマンドです。`env`・`sudo`・`gsudo`・`timeout`・`nix develop --command`・
+  `bash -c '…'`・`eval`・`cmd /c …`・`pwsh -Command '…'`・`Start-Process`・`Invoke-Expression` の奥も見ます。引用符の
+  中の語・here document・コメントはコマンドでなく、script の中で動くものは見えません。読めないコマンド (閉じていない
+  引用符・知らない形) は、語のどれかが待つ規則のプログラムの名前なら断り、そうでなければ通します。
 - 終了コード 2 (エージェントが「止める」と読む) は使いません。
 
 ## 理由の書き方
@@ -250,7 +262,7 @@ Antigravity の呼び出しの要約が理由になります。規則は既定�
 | `name` | (要る) | 規則の名前。既定の規則と同じ名前なら置き換える |
 | `match` | (要る) | object か、object の list (どれかに当たればよい)。中身は次の欄 |
 | `match.program` | (要る) | ファイル名かその list。大文字小文字を問わず、`.exe` を外して比べる (`gh` は `gh.exe` に当たる)。`.exe` を付けた名前はそのファイルだけに当たる |
-| `match.args` | `[]` | プログラムの後に続く語 (大文字小文字を問わない) |
+| `match.args` | `[]` | プログラムの後に続く語 (大文字小文字を問わない)。その前のオプションとその値は飛ばす (`aws --profile dev sso login`) |
 | `match.contains` | `[]` | 引数のどこかにそれぞれある語 (`-Verb:RunAs` は `-Verb` と `RunAs` として数える) |
 | `match.shell` | どちらも | `bash` か `powershell`: コマンドを読むシェル |
 | `match.platform` | どこでも | `windows`・`wsl`・`linux` |
@@ -282,7 +294,8 @@ az login
 ask-reason close --id "$id"
 ```
 
-`show --wait` は答えを待ち、id の次の行に答え (`continue`・`stop`・`timeout`) を出します。オプション:
+`show --wait` は答えを待ち、id の次の行に答え (`continue`・`stop`・`timeout`、ウィンドウを出せなければ `no-window`) を
+出します。オプション:
 
 | オプション | 意味 |
 | --- | --- |
@@ -317,6 +330,7 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 | 1 | ウィンドウを開けなかった。引数の誤った `hook` (2 は使わない) |
 | 2 | 引数の誤り・規則のファイルの誤り (`rules`) |
 | 3 | `run --wait`・`show --wait` で「やめる」・時間切れ |
+| 126 | `run`: コマンドは見つかったが起動できない |
 | 127 | コマンドか、(WSL からの) `ask-reason.exe` が見つからない |
 
 ## 環境変数
@@ -335,7 +349,9 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 - **ask-reason のウィンドウが出ていない確認の画面が合図です。** 拒否してください。hook が見ていないコマンド (script の中・
   動いている会話に打ったもの) や、エージェントでないプログラムが後ろにいるかもしれません。
 - hook が見るのはコマンドの字だけです。script の中で動くものは見えません。
-- timeout で hook を止めたエージェントは、コマンドを進めます。hook の timeout は答えを待つ時間より長くしてください。
+- timeout で hook を止めたエージェントや、hook が落ちたエージェントは、コマンドを進めます。hook の timeout は答えを待つ
+  時間より長くしてください (Claude Code では `"onFailure": "block"` も)。
+- Claude Code の `dontAsk` のモードでは hook は何もしません。前もって許したコマンドは、ウィンドウなしで動きます。
 - WSL でない Linux ではウィンドウを出さず、記録だけです。
 
 ## 開発

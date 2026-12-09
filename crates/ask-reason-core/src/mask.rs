@@ -229,7 +229,22 @@ struct Context {
     state: State,
     /// The word after this one is an option's value.
     value_next: bool,
+    /// The command whose arguments come (its name as [`command_name`] gives it), when it is one of
+    /// [`SHORT_PASSWORD`]'s.
+    program: Option<&'static str>,
+    /// The command's name was read (the words after it are its arguments).
+    named: bool,
 }
+
+/// Programs whose `-p` is a password: `-p <value>` (az, sshpass), or glued, `-p<value>` (the MySQL clients).
+const SHORT_PASSWORD: &[(&str, bool)] = &[
+    ("az", false),
+    ("sshpass", false),
+    ("mysql", true),
+    ("mysqldump", true),
+    ("mysqladmin", true),
+    ("mariadb", true),
+];
 
 /// A command's name as the rules compare it: its file name in lowercase, without `.exe`.
 fn command_name(w: &str) -> String {
@@ -258,6 +273,17 @@ impl Context {
         match self.state {
             State::Lines => return true,
             State::Start => {
+                // the first word that is not an assignment names the command
+                let assignment = w.split_once('=').is_some_and(|(n, _)| {
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                });
+                if !self.named && !assignment {
+                    self.named = true;
+                    self.program = SHORT_PASSWORD
+                        .iter()
+                        .map(|(p, _)| *p)
+                        .find(|p| *p == command_name(w));
+                }
                 if w == "eval" {
                     self.state = State::Lines;
                 } else {
@@ -372,14 +398,30 @@ fn is_secret_option(w: &str) -> bool {
 /// The rule for the word `w` (its value), written as `written` in the text; `line`: it is a command line
 /// ([`Context`]), and its inside is read as one. An option or a reference stays only as written: a quote or a backslash
 /// in front (`'--verbose=x'`) makes it a word like another (its value after `=` is masked).
-fn rule(w: &str, written: &str, line: bool) -> Rule {
+fn rule(w: &str, written: &str, line: bool, program: Option<&str>) -> Rule {
     if is_secret_option(w) {
         return Rule::Next;
     }
-    if let Some(eq) = w.find('=')
+    // `--password=x`, and PowerShell's `-Password:x`
+    if let Some(eq) = w.find(['=', ':'])
         && is_secret_option(&w[..eq])
     {
         return Rule::Value(eq);
+    }
+    // a here-string carries a value: `<<< token`, `<<<token`
+    if written == "<<<" {
+        return Rule::Next;
+    }
+    if written.starts_with("<<<") && w.starts_with("<<<") && w.len() > 3 {
+        return Rule::Value(2);
+    }
+    if let Some((_, glued)) = SHORT_PASSWORD.iter().find(|(p, _)| Some(*p) == program) {
+        if w == "-p" && written == "-p" {
+            return Rule::Next;
+        }
+        if *glued && w.len() > 2 && w.starts_with("-p") && written.starts_with("-p") {
+            return Rule::Value(1);
+        }
     }
     let blank = has_sep(w, line);
     if (w.starts_with('-') && written.starts_with('-'))
@@ -429,7 +471,7 @@ fn scan(text: &str, depth: usize, line: bool) -> (Vec<Edit>, bool) {
             k = last + 1;
             continue;
         }
-        match rule(&w.value, &text[w.span.clone()], is_line) {
+        match rule(&w.value, &text[w.span.clone()], is_line, ctx.program) {
             Rule::Keep => {}
             Rule::Next => pending = true,
             Rule::Value(eq) => {
@@ -563,9 +605,9 @@ fn first_masked(rest: &str, mut pending: bool, line: bool) -> Option<usize> {
         if pending && !is_secret_option(&bare) {
             return Some(here);
         }
-        match rule(&bare, piece, false) {
+        match rule(&bare, piece, false, None) {
             Rule::Next => pending = true,
-            Rule::Value(_) => return Some(here + piece.find('=').map_or(0, |e| e + 1)),
+            Rule::Value(_) => return Some(here + piece.find(['=', ':']).map_or(0, |e| e + 1)),
             Rule::Keep | Rule::Inside => {}
         }
     }
@@ -595,13 +637,15 @@ pub fn mask_args(program: Option<&str>, args: &[String]) -> Vec<String> {
             }
             continue;
         }
-        out.push(match rule(a, a, line) {
+        out.push(match rule(a, a, line, ctx.program) {
             Rule::Keep => a.clone(),
             Rule::Next => {
                 pending = true;
                 a.clone()
             }
-            Rule::Value(eq) => format!("{}={MASK}", &a[..eq]),
+            // the separator stays as it was (`=`, `:`, the `p` of `-p<value>`, the last `<` of `<<<`): an ASCII
+            // character, so the byte after it starts a character
+            Rule::Value(eq) => format!("{}{MASK}", &a[..eq + 1]),
             Rule::Inside => {
                 let (edits, next) = scan(a, 1, line);
                 pending = next;
@@ -693,6 +737,45 @@ mod tests {
             "true --token ***; X=***&& (tool --password ***)"
         );
         assert_eq!(mask_line("  spaced   out  "), "  spaced   out  ");
+    }
+
+    #[test]
+    fn short_password_options_here_strings_and_powershell_values() {
+        assert_eq!(
+            mask_line("az login -u app -p S3cret"),
+            "az login -u app -p ***"
+        );
+        assert_eq!(
+            mask_line("sshpass -p pw ssh host"),
+            "sshpass -p *** ssh host"
+        );
+        assert_eq!(
+            mask_line("mysql -u root -pS3cret db"),
+            "mysql -u root -p*** db"
+        );
+        assert_eq!(
+            mask_line("docker run -p 8080:80 img"),
+            "docker run -p 8080:80 img",
+            "-p is a password only for the programs that say so"
+        );
+        assert_eq!(
+            mask_line("gh auth login --with-token <<< ghp_abc"),
+            "gh auth login --with-token <<< ***"
+        );
+        assert_eq!(mask_line("tool <<<ghp_abc"), "tool <<<***");
+        assert_eq!(
+            mask_line("Connect-Thing -Password:S3cret -Name x"),
+            "Connect-Thing -Password:*** -Name x"
+        );
+        assert_eq!(
+            mask_args(Some("az"), &v(&["login", "-p", "S3cret"])),
+            v(&["login", "-p", "***"])
+        );
+        assert_eq!(
+            mask_args(Some("tool"), &v(&["-Password:S3cret", "--token=x"])),
+            v(&["-Password:***", "--token=***"])
+        );
+        assert_eq!(mask_args(Some("mysql"), &v(&["-pS3cret"])), v(&["-p***"]));
     }
 
     #[test]

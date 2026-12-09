@@ -31,7 +31,9 @@ pub fn start(id: &str, watch: &Proc, deadline: i64) {
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    .stderr(Stdio::null())
+    // not the caller's directory, which it would keep busy for minutes
+    .current_dir("/");
     // SAFETY: between fork and exec only async-signal-safe calls: setsid and the close_range system call (an error of
     // either is ignored: an older kernel without close_range, or a process that already leads its session).
     unsafe {
