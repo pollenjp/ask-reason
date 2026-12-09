@@ -39,7 +39,8 @@ takes the focus, has no default button, and ignores a click in its first 400 ms,
 meant for something else does not answer it.
 
 A window that does not wait has only its close button. It closes when the command ends, when the agent's process
-ends, after 10 minutes, or when you close it. Windows of agents that run at the same time go under each other.
+ends, after 10 minutes, or when you close it. Windows of agents that run at the same time do not cover each other: a
+new one goes under the ones there, or into a column to their left when the screen is too short.
 
 Characters that are drawn as nothing or change the direction of text (U+202E and others) are shown as their code
 points (`<U+202E>`), so that a reason or a command cannot read as something else. The colors follow Windows' app mode

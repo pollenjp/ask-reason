@@ -10,8 +10,8 @@ The first version.
 - **A window before an agent asks you for something.** When a command of an AI coding agent will ask you for
   administrator rights or a sign-in, ask-reason shows a window at the top right of the screen first: the reason in
   large letters, what you will be asked and where that screen usually comes, who asks (the agent, its process and
-  session), the repository, branch and directory, and the command. Windows of agents that run at the same time go
-  under each other.
+  session), the repository, branch and directory, and the command. Windows of agents that run at the same time do
+  not cover each other: they go under each other, or side by side when the screen is too short.
 - **Hooks for Claude Code, Codex CLI and Antigravity CLI** (`ask-reason hook claude|codex|agy`), before and after each
   shell command. The hook never approves a command and never changes it: it shows the window, waits for Continue when
   a rule says so, or denies a command that gives no reason. The window closes when the command ends.

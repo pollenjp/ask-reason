@@ -249,9 +249,12 @@ $b = Wait-Window 'ask-reason-window' 'second: sign in'
 if ($a -ne [IntPtr]::Zero -and $b -ne [IntPtr]::Zero) {
   $ra = [W+RECT]::new(); $rb = [W+RECT]::new()
   [void][W]::GetWindowRect($a, [ref] $ra); [void][W]::GetWindowRect($b, [ref] $rb)
-  Check ($rb.Top -ge $ra.Bottom) "the second window is under the first ($($ra.Bottom) <= $($rb.Top))"
+  # under the first, or left of it when the screen is too short for both in one column
+  $apart = ($rb.Top -ge $ra.Bottom) -or ($rb.Right -le $ra.Left)
+  Check $apart "the second window does not cover the first (first $($ra.Left),$($ra.Top)-$($ra.Right),$($ra.Bottom); second $($rb.Left),$($rb.Top)-$($rb.Right),$($rb.Bottom))"
   $left = [Math]::Min($ra.Left, $rb.Left) - 16
-  Shot-Rect $left ($ra.Top - 16) ([Math]::Max($ra.Right, $rb.Right) - $left + 16) ($rb.Bottom - $ra.Top + 32) '05-two-windows.png'
+  $top = [Math]::Min($ra.Top, $rb.Top) - 16
+  Shot-Rect $left $top ([Math]::Max($ra.Right, $rb.Right) - $left + 16) ([Math]::Max($ra.Bottom, $rb.Bottom) - $top + 16) '05-two-windows.png'
 } else {
   Check $false 'both windows appear'
 }
