@@ -2,11 +2,15 @@
 //! reasons ([`reason`]), the facts handed to a window ([`request`]) and its texts, the log ([`log`]) and the masking of
 //! secrets in commands ([`mask`]).
 
+pub mod app;
+pub mod hook;
 pub mod invisible;
 pub mod json;
 pub mod lang;
 pub mod log;
+pub mod logview;
 pub mod mask;
+pub mod messages;
 pub mod place;
 pub mod reason;
 pub mod request;
@@ -14,3 +18,4 @@ pub mod rules;
 pub mod shell;
 pub mod text;
 pub mod time;
+pub mod view;

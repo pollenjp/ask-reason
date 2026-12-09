@@ -104,6 +104,24 @@ pub fn invocations(dialect: Dialect, command: &str) -> Option<Vec<Invocation>> {
     Some(out)
 }
 
+/// The programs that a program and its arguments (`run -- <command…>`) visibly run: the program, and through wrappers and
+/// shells' command strings what it runs.
+pub fn argv_invocations(argv: &[String]) -> Vec<Invocation> {
+    let words: Vec<Word> = argv
+        .iter()
+        .map(|a| Word {
+            value: a.clone(),
+            literal: true,
+            raw: a.clone(),
+            assign: None,
+            span: None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    walk(&words, Dialect::Sh, 0, 0, &mut out);
+    out
+}
+
 fn walk(words: &[Word], dialect: Dialect, top: usize, depth: usize, out: &mut Vec<Invocation>) {
     if depth > DEPTH_MAX {
         return;
@@ -203,6 +221,27 @@ mod tests {
         assert_eq!(gh.assignments.len(), 1);
         assert_eq!(gh.assignments[0].value, "ASK_REASON=sign in");
         assert_eq!(gh.args[0].value, "auth");
+    }
+
+    #[test]
+    fn the_arguments_of_run() {
+        let v = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let names = |argv: &[&str]| {
+            argv_invocations(&v(argv))
+                .iter()
+                .map(|i| program_name(&i.program))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&["gh", "auth", "login"]), vec!["gh"]);
+        assert_eq!(
+            names(&["sudo.exe", "net", "stop", "x"]),
+            vec!["sudo", "net"]
+        );
+        assert_eq!(
+            names(&["powershell", "-Command", "Start-Process x -Verb RunAs"]),
+            vec!["powershell", "start-process"]
+        );
+        assert_eq!(names(&["env", "A=1 B", "az", "login"]), vec!["env", "az"]);
     }
 
     #[test]
