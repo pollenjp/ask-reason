@@ -1,0 +1,312 @@
+﻿#Requires -Version 7
+# The windows and toasts of ask-reason.exe on a real Windows desktop (the Windows CI job): shows them through the
+# command line and the hook, clicks their buttons as a person would, checks the answers, the exit codes, the log and
+# that the hook does not hold its agent's pipe, and takes the screenshots that the job posts on the pull request.
+#
+#   pwsh -File .github/scripts/windows-exe-tests.ps1 -Exe crates\ask-reason-win\target\release\ask-reason.exe -Out shots
+param(
+  [Parameter(Mandatory)] [string] $Exe,
+  [Parameter(Mandatory)] [string] $Out
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+
+$Exe = (Resolve-Path $Exe).Path
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class W {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string name);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string name);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  public static string Text(IntPtr h) { var s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
+}
+'@
+# per-monitor aware, so that the rectangles are pixels as the window has them
+[void][W]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
+
+$state = Join-Path ([IO.Path]::GetTempPath()) "ask-reason-tests-$PID"
+New-Item -ItemType Directory -Force -Path $state | Out-Null
+$env:LOCALAPPDATA = $state
+$env:ASK_REASON_LANG = 'en'
+Remove-Item Env:ASK_REASON -ErrorAction SilentlyContinue
+$failures = [Collections.Generic.List[string]]::new()
+
+function Check([bool] $ok, [string] $what) {
+  if ($ok) { Write-Host "ok   $what" } else { Write-Host "FAIL $what"; $failures.Add($what) }
+}
+
+# The windows of a class, newest first among equals (FindWindowEx walks the Z order).
+function Windows-Of([string] $class) {
+  $list = @()
+  $h = [IntPtr]::Zero
+  for ($i = 0; $i -lt 64; $i++) {
+    $h = [W]::FindWindowExW([IntPtr]::Zero, $h, $class, $null)
+    if ($h -eq [IntPtr]::Zero) { break }
+    if ([W]::IsWindowVisible($h)) { $list += $h }
+  }
+  , $list
+}
+
+function Wait-Window([string] $class, [string] $titlePart, [int] $ms = 10000) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $ms) {
+    foreach ($h in (Windows-Of $class)) {
+      if ([W]::Text($h).Contains($titlePart)) { return $h }
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  [IntPtr]::Zero
+}
+
+function Wait-Gone([IntPtr] $h, [int] $ms = 5000) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $ms) {
+    if (-not [W]::IsWindowVisible($h)) { return $true }
+    Start-Sleep -Milliseconds 100
+  }
+  $false
+}
+
+function Shot([IntPtr] $h, [string] $name, [int] $pad = 16) {
+  $r = [W+RECT]::new()
+  [void][W]::GetWindowRect($h, [ref] $r)
+  Shot-Rect ($r.Left - $pad) ($r.Top - $pad) ($r.Right - $r.Left + 2 * $pad) ($r.Bottom - $r.Top + 2 * $pad) $name
+}
+
+function Shot-Rect([int] $x, [int] $y, [int] $w, [int] $h, [string] $name) {
+  $x = [Math]::Max(0, $x); $y = [Math]::Max(0, $y)
+  $bmp = [Drawing.Bitmap]::new($w, $h)
+  $g = [Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new($w, $h))
+  $path = Join-Path $Out $name
+  $bmp.Save($path, [Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose()
+  Write-Host "     screenshot $name"
+}
+
+# A click (a press and a release) at a point given in DIPs from the client area's bottom right corner.
+function Click-FromBottomRight([IntPtr] $h, [double] $dx, [double] $dy) {
+  $c = [W+RECT]::new()
+  [void][W]::GetClientRect($h, [ref] $c)
+  $k = [W]::GetDpiForWindow($h) / 96.0
+  $p = [W+POINT]::new()
+  $p.X = [int]($c.Right - $dx * $k); $p.Y = [int]($c.Bottom - $dy * $k)
+  [void][W]::ClientToScreen($h, [ref] $p)
+  [void][W]::SetCursorPos($p.X, $p.Y)
+  Start-Sleep -Milliseconds 80
+  [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+  [void][W]::SetCursorPos(5, 5)
+}
+
+# The buttons (window.rs): 110 x 30 DIPs, 8 apart, 16 from the right and 12 from the bottom of the client area.
+$stopAt = @((16 + 55), (12 + 15))
+$continueAt = @((16 + 110 + 8 + 55), (12 + 15))
+
+# Starts ask-reason.exe with its arguments one by one (.NET quotes them), stdin given, stdout and stderr read in the
+# background; returns the process.
+function Start-Ask([string[]] $argv, [string] $stdin = '') {
+  $si = [Diagnostics.ProcessStartInfo]::new($Exe)
+  foreach ($a in $argv) { $si.ArgumentList.Add($a) }
+  $si.UseShellExecute = $false
+  $si.RedirectStandardInput = $true
+  $si.RedirectStandardOutput = $true
+  $si.RedirectStandardError = $true
+  $p = [Diagnostics.Process]::Start($si)
+  $p | Add-Member -NotePropertyName OutTask -NotePropertyValue $p.StandardOutput.ReadToEndAsync()
+  $p | Add-Member -NotePropertyName ErrTask -NotePropertyValue $p.StandardError.ReadToEndAsync()
+  $p.StandardInput.Write($stdin)
+  $p.StandardInput.Close()
+  $p
+}
+
+# The output of a process that ended, once its stdout is closed (`$null` when it stays open: a process of a window
+# holds it).
+function Out-Of($p, [int] $ms = 5000) {
+  if (-not $p.OutTask.Wait($ms)) { return $null }
+  $p.OutTask.Result -replace "`r", ''
+}
+
+function Set-Dark([bool] $dark) {
+  $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+  if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+  Set-ItemProperty -Path $key -Name AppsUseLightTheme -Value ([int](-not $dark)) -Type DWord
+}
+
+Write-Host "ask-reason.exe: $Exe"
+& $Exe --version
+
+# 1. A window that does not wait (a sign-in), shown by `show`, closed by `close`
+Set-Dark $false
+$id = (& $Exe show --id login1 --rule gh-auth-login --agent claude --pid $PID `
+    --session 1a2b3c4d-0000-4000-8000-000000000001 --command 'gh auth login --web --hostname github.com' `
+    --reason 'Sign in to GitHub so that the release workflow can be pushed') -join ''
+Check ($LASTEXITCODE -eq 0 -and $id -eq 'login1') "show prints the id ($LASTEXITCODE, '$id')"
+$h = Wait-Window 'ask-reason-window' 'Sign in to GitHub'
+Check ($h -ne [IntPtr]::Zero) 'the window of show appears'
+if ($h -ne [IntPtr]::Zero) {
+  Start-Sleep -Milliseconds 500
+  Shot $h '01-login-light-en.png'
+  Check ([W]::GetForegroundWindow() -ne $h) 'the window does not take the focus'
+  & $Exe close --id login1
+  Check ($LASTEXITCODE -eq 0) 'close exits 0'
+  Check (Wait-Gone $h) 'close closes the window'
+}
+
+# 2. A window that waits, in Japanese and dark: Continue; it stays without its buttons until close
+Set-Dark $true
+$env:ASK_REASON_LANG = 'ja'
+$p = Start-Ask @('show', '--wait', '--id', 'uac1', '--rule', 'gsudo', '--agent', 'codex', '--pid', "$PID", '--command',
+  'gsudo Restart-Service -Name Spooler', '--reason', '印刷が止まったので、印刷スプーラーを再起動する')
+$h = Wait-Window 'ask-reason-window' 'UAC'
+Check ($h -ne [IntPtr]::Zero) 'the window that waits appears'
+if ($h -ne [IntPtr]::Zero) {
+  Start-Sleep -Milliseconds 700
+  Shot $h '02-uac-wait-dark-ja.png'
+  Click-FromBottomRight $h $continueAt[0] $continueAt[1]
+  Check ($p.WaitForExit(10000)) 'show --wait returns after Continue'
+  Check ($p.ExitCode -eq 0) "Continue: exit code 0 ($($p.ExitCode))"
+  Check ((Out-Of $p) -match "uac1`ncontinue") 'Continue: the answer is printed'
+  Start-Sleep -Milliseconds 500
+  Check ([W]::IsWindowVisible($h)) 'after Continue the window stays'
+  Shot $h '03-uac-continued-dark-ja.png'
+  & $Exe close --id uac1
+  Check (Wait-Gone $h) 'close closes the window after Continue'
+}
+$env:ASK_REASON_LANG = 'en'
+Set-Dark $false
+
+# 3. Stop
+$p = Start-Ask @('show', '--wait', '--id', 'stop1', '--rule', 'gsudo', '--pid', "$PID", '--command', 'gsudo whoami',
+  '--reason', 'check the elevated account')
+$h = Wait-Window 'ask-reason-window' 'check the elevated account'
+Check ($h -ne [IntPtr]::Zero) 'the window for Stop appears'
+if ($h -ne [IntPtr]::Zero) {
+  Start-Sleep -Milliseconds 700
+  Click-FromBottomRight $h $stopAt[0] $stopAt[1]
+  Check ($p.WaitForExit(10000)) 'show --wait returns after Stop'
+  Check ($p.ExitCode -eq 3) "Stop: exit code 3 ($($p.ExitCode))"
+  Check ((Out-Of $p) -match "stop1`nstop") 'Stop: the answer is printed'
+  Check (Wait-Gone $h) 'Stop closes the window'
+}
+
+# 4. No answer in time
+$p = Start-Ask @('show', '--wait', '--timeout', '2', '--id', 'late1', '--pid', "$PID", '--reason', 'nobody answers')
+$h = Wait-Window 'ask-reason-window' 'nobody answers'
+Check ($p.WaitForExit(15000)) 'show --wait returns when the time is up'
+Check ($p.ExitCode -eq 3) "no answer: exit code 3 ($($p.ExitCode))"
+Check ((Out-Of $p) -match "late1`ntimeout") 'no answer: timeout is printed'
+if ($h -ne [IntPtr]::Zero) { Check (Wait-Gone $h) 'the window goes when the time is up' }
+
+# 5. A click right after the window appears does not count
+$p = Start-Ask @('show', '--wait', '--timeout', '6', '--id', 'early1', '--pid', "$PID", '--reason', 'an early click')
+$h = Wait-Window 'ask-reason-window' 'an early click'
+if ($h -ne [IntPtr]::Zero) {
+  Click-FromBottomRight $h $continueAt[0] $continueAt[1]
+  Start-Sleep -Milliseconds 300
+  Check (-not $p.HasExited) 'a click within 400 ms of the window does not answer'
+  Start-Sleep -Milliseconds 400
+  Click-FromBottomRight $h $stopAt[0] $stopAt[1]
+  Check ($p.WaitForExit(10000) -and $p.ExitCode -eq 3) 'a later click answers'
+}
+
+# 6. A toast
+$null = & $Exe show --toast --id toast1 --rule az-login --agent agy --pid $PID --command 'az login' `
+  --reason 'Sign in to Azure to read the storage account keys'
+Check ($LASTEXITCODE -eq 0) 'show --toast exits 0'
+$t = Wait-Window 'ask-reason-toast' 'Azure' 3000
+Check ($t -ne [IntPtr]::Zero) 'the toast appears'
+if ($t -ne [IntPtr]::Zero) {
+  Shot $t '04-toast.png' 12
+  Check (Wait-Gone $t 8000) 'the toast goes after a few seconds'
+}
+
+# 7. Two windows at once: the second goes under the first
+$null = & $Exe show --id two1 --rule gh-auth-login --pid $PID --command 'gh auth login' --reason 'first: sign in to GitHub'
+$null = & $Exe show --id two2 --rule aws-sso-login --agent codex --pid $PID --command 'aws sso login --profile dev' `
+  --reason 'second: sign in to AWS for the deploy'
+$a = Wait-Window 'ask-reason-window' 'first: sign in'
+$b = Wait-Window 'ask-reason-window' 'second: sign in'
+if ($a -ne [IntPtr]::Zero -and $b -ne [IntPtr]::Zero) {
+  $ra = [W+RECT]::new(); $rb = [W+RECT]::new()
+  [void][W]::GetWindowRect($a, [ref] $ra); [void][W]::GetWindowRect($b, [ref] $rb)
+  Check ($rb.Top -ge $ra.Bottom) "the second window is under the first ($($ra.Bottom) <= $($rb.Top))"
+  $left = [Math]::Min($ra.Left, $rb.Left) - 16
+  Shot-Rect $left ($ra.Top - 16) ([Math]::Max($ra.Right, $rb.Right) - $left + 16) ($rb.Bottom - $ra.Top + 32) '05-two-windows.png'
+} else {
+  Check $false 'both windows appear'
+}
+& $Exe close --id two1
+& $Exe close --id two2
+
+# 8. run: the window stays while the command runs, and goes with it; the exit code is the command's
+$p = Start-Ask @('run', '--reason', 'ping three times, then exit 5', '--', 'cmd', '/d', '/c', 'ping -n 3 127.0.0.1 >nul & exit 5')
+$h = Wait-Window 'ask-reason-window' 'ping three times'
+Check ($h -ne [IntPtr]::Zero) 'the window of run appears'
+Check ($p.WaitForExit(20000)) 'run returns'
+Check ($p.ExitCode -eq 5) "run exits with the command's code ($($p.ExitCode))"
+if ($h -ne [IntPtr]::Zero) { Check (Wait-Gone $h) 'the window of run goes with the command' }
+$null = & $Exe run -- no-such-command-for-ask-reason
+Check ($LASTEXITCODE -eq 127) "run of a missing command: 127 ($LASTEXITCODE)"
+
+# 9. The hook of Claude Code before and after a command: it returns at once (the window does not hold its stdout),
+# the window stays while the command runs, and the hook after closes it
+$pre = @{
+  session_id = 'hook-session'; hook_event_name = 'PreToolUse'; permission_mode = 'default'; tool_name = 'PowerShell'
+  tool_input = @{ command = 'gh auth login --web'; description = 'Sign in to GitHub to open the pull request' }
+  tool_use_id = 'toolu_hook_1'; cwd = (Get-Location).Path
+} | ConvertTo-Json -Compress
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$p = Start-Ask @('hook', 'claude') $pre
+$exited = $p.WaitForExit(15000)
+$out = Out-Of $p
+$elapsed = $sw.Elapsed.TotalSeconds
+Check ($exited -and $p.ExitCode -eq 0) "the hook exits 0 at once ($([Math]::Round($elapsed, 1)) s)"
+Check ($null -ne $out) 'the hook closes its stdout although its window stays (the window does not hold the pipe)'
+Check ($out -eq '') "the hook lets the command go on ('$out')"
+$h = Wait-Window 'ask-reason-window' 'open the pull request' 3000
+Check ($h -ne [IntPtr]::Zero) 'the window of the hook is up after the hook returned'
+$post = $pre.Replace('PreToolUse', 'PostToolUse')
+$p = Start-Ask @('hook', 'claude') $post
+Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0) 'the hook after the command exits 0'
+if ($h -ne [IntPtr]::Zero) { Check (Wait-Gone $h) 'the hook after the command closes the window' }
+# Codex gives no description: a command without a reason is denied, with how to give one
+$codex = @{
+  session_id = 's'; hook_event_name = 'PreToolUse'; permission_mode = 'default'; tool_name = 'Bash'
+  tool_input = @{ command = 'gsudo whoami' }; tool_use_id = 'call_1'
+} | ConvertTo-Json -Compress
+$p = Start-Ask @('hook', 'codex') $codex
+[void]$p.WaitForExit(15000)
+$out = Out-Of $p
+Check ($out -match '"permissionDecision":"deny"' -and $out -match 'ASK_REASON') "codex without a reason is denied ($out)"
+
+# 10. The log
+$log = (& $Exe log --json) -join "`n"
+Check ($log -match '"rule":"gh-auth-login"' -and $log -match '"result":"continued"' -and $log -match '"result":"stopped"' -and
+  $log -match '"result":"timeout"' -and $log -match '"result":"denied"') 'the log has the calls'
+
+Write-Host ''
+if ($failures.Count -gt 0) {
+  Write-Host "$($failures.Count) check(s) failed:"
+  $failures | ForEach-Object { Write-Host "  $_" }
+  exit 1
+}
+Write-Host 'all checks passed'

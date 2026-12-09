@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (format, clippy, tests, build)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Development shell
+        run: nix develop path:./nix --command true
+      - name: Format
+        run: nix develop path:./nix --command cargo fmt --all --check
+      - name: Clippy
+        run: nix develop path:./nix --command cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests (the core, and the Linux executable as a black box with a fake ask-reason.exe)
+        run: nix develop path:./nix --command cargo test --locked --workspace
+      - name: Build
+        run: nix develop path:./nix --command cargo build --locked --package ask-reason
+      # The script that release.yml runs, linted here, then run as there: the versions agree and CHANGELOG.md has their
+      # section. The notes it prints are those that a tag of this version would get.
+      - name: Release notes
+        run: |
+          nix develop path:./nix --command shellcheck -x .github/scripts/release-notes.sh .github/scripts/pr-screenshots.sh
+          nix develop path:./nix --command shfmt -d .github/scripts/release-notes.sh .github/scripts/pr-screenshots.sh
+          bash .github/scripts/release-notes.sh
+      - name: The screenshot comment's markup
+        run: RENDER_TEST=1 bash .github/scripts/pr-screenshots.sh
+
+  nix:
+    name: Nix package and lock age
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Build the package (runs the tests)
+        run: nix build --print-build-logs .#default
+      - name: The flake locks pin nixpkgs revisions published at least 7 days earlier
+        run: nix run 'github:pollenjp/dotfiles?dir=nix#flake-lock-age' -- check nix .
+
+  windows-core:
+    name: Windows (the core passes its tests)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: rustup show active-toolchain
+      - name: Core tests
+        run: cargo test --locked --package ask-reason-core
