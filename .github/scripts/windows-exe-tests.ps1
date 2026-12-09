@@ -244,6 +244,7 @@ Check ($LASTEXITCODE -eq 0) 'show --toast exits 0'
 $t = Wait-Window 'ask-reason-toast' 'Azure' 3000
 Check ($t -ne [IntPtr]::Zero) 'the toast appears'
 if ($t -ne [IntPtr]::Zero) {
+  Start-Sleep -Milliseconds 300
   Shot $t '04-toast.png' 12
   Check (Wait-Gone $t 8000) 'the toast goes after a few seconds'
 }
@@ -255,6 +256,7 @@ $null = & $Exe show --id two2 --rule aws-sso-login --agent codex --pid $PID --co
 $a = Wait-Window 'ask-reason-window' 'first: sign in'
 $b = Wait-Window 'ask-reason-window' 'second: sign in'
 if ($a -ne [IntPtr]::Zero -and $b -ne [IntPtr]::Zero) {
+  Start-Sleep -Milliseconds 300
   $ra = [W+RECT]::new(); $rb = [W+RECT]::new()
   [void][W]::GetWindowRect($a, [ref] $ra); [void][W]::GetWindowRect($b, [ref] $rb)
   # under the first, or left of it when the screen is too short for both in one column

@@ -41,7 +41,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient,
+    BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -1413,6 +1413,8 @@ impl Window {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
+            // the first frame now: the caller learns the window is up only once it shows its texts
+            let _ = UpdateWindow(hwnd);
             drop(lock);
             (*state).buttons_since = Instant::now();
             let _ = SetTimer(Some(hwnd), TICK_TIMER, TICK_MS, None);
