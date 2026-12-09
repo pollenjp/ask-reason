@@ -1,0 +1,353 @@
+# ask-reason
+
+English: [README.md](README.md)
+
+ask-reason は、AI のコーディングエージェントが打つコマンドがあなたに何かを求める**前に**、それが**なぜ**なのかを見せる
+道具です。求めるものは、管理者の権限 (UAC の確認の画面)、ブラウザでのサインイン、ほか規則に書いたものです。画面の右上に
+ウィンドウが開き、理由を大きな字で、何を求めるかとその画面がふつう出る所、誰が・どこで求めるか、コマンドを出します。
+こうした呼び出しは全部、記録に残ります。
+
+Claude Code・Codex CLI・Antigravity CLI の hook で動き、どのコマンドも包めます (`ask-reason run -- <コマンド…>`)。
+ウィンドウは Windows に出ます。WSL で動くエージェントのウィンドウも同じです。
+
+## なぜ
+
+UAC の確認の画面も、サインインのページを開くブラウザも、承認のダイアログも、どのエージェントが・どの repo で・何のために
+求めたかを言いません。エージェントをいくつも並べて動かすと、誰の画面かを知らないまま承認することになります。
+ask-reason は、エージェントの理由と呼び出しの事実を先に見せ、決まりを 1 つにします:
+**ask-reason のウィンドウが出ていない確認の画面は拒否する**。
+
+## ウィンドウに出るもの
+
+上から順に:
+
+- **理由**。いちばん大きな字です。見出しに出どころを書きます: コマンドと一緒に渡した理由か、tool の呼び出しの説明
+  (「理由 (Bash の説明から)」) か、Antigravity の要約か。理由が無ければ「理由なし」です。
+- **求めること**。規則の文 (例「管理者の権限 (UAC) を求めます。画面が暗くなり、確認の画面が出ます。」) と、その画面が
+  ふつう出る所を、画面の小さな絵と一緒に出します。
+- **呼び手**。エージェント (Claude Code・Codex・Antigravity・人) とその process id、会話の id、hc の端末
+  (`HC_TERMINAL_ID` があれば)。
+- **場所**。repo と branch、ディレクトリ、WSL のディストリビューション。
+- **コマンド**。等幅の枠に出します。長いコマンドは切り、全体の字数を添えます。中の秘密 (`--password`・`--token`・
+  `name=value` の値) は伏せます。
+- **赤い行**: 「このウィンドウが出ていない確認の画面は拒否してください」
+
+待つ規則 (既定では管理者の権限) のウィンドウは、**続ける**・**やめる**と、答えを待つ残り秒 (既定 60 秒。答えが無ければ
+「やめる」) を出します。コマンドは「続ける」の後にだけ動きます。答えはクリックだけです。ウィンドウはフォーカスを取らず、
+既定のボタンも持たず、出てから 400 ms のクリックを受けません。ほかで打ったキーや、ほかへのつもりのクリックでは答えに
+なりません。
+
+待たないウィンドウは閉じるボタンだけを持ちます。コマンドが終わったとき・エージェントの process が終わったとき・10 分
+たったとき・あなたが閉じたときに消えます。並べて動かしたエージェントのウィンドウは、縦に並びます。
+
+何も描かれない字や、字の向きを変える字 (U+202E など) は、その番号 (`<U+202E>`) で出します。理由やコマンドが別のものに
+読めないようにするためです。色は Windows のアプリのモード (暗い・明るい) に合わせます。言語は英語で、`ASK_REASON_LANG=ja`
+なら日本語です。
+
+規則によっては、ウィンドウの代わりに**トースト** (画面の左上に 4 秒出る小さなカード) を出します。
+
+## しくみ
+
+```
+エージェント ──(シェルのコマンドの前)──> ask-reason hook <agent>
+                                     │ 規則: このコマンドはあなたに何かを求めるか
+                                     │ 理由: コマンドの ASK_REASON、無ければ呼び出しの説明
+                                     ├─ 規則に当たらない ─────────────> 何もしない (コマンドは進む)
+                                     ├─ 理由が無く、規則が理由を求める ─> 断る (理由の書き方を返す)
+                                     └─ ウィンドウを開く (規則が言えば「続ける」を待つ)
+コマンドが動く ──> 確認の画面 (UAC・ブラウザ…) が、ask-reason のウィンドウの下に出る
+エージェント ──(コマンドの後)──> ask-reason hook <agent> ──> ウィンドウを閉じ、記録に終わりを書く
+```
+
+- hook はコマンドを**許可せず**、書き換えもしません。エージェント自身の許可の規則とモードはそのまま効きます。hook がする
+  のは、ウィンドウを出す・規則が言えば待つ・断る、だけです。
+- **Windows** では `ask-reason.exe` が全部を行います。ウィンドウはそれぞれ別の process なので、hook が返った後も残り、
+  コマンドが終わると閉じます。
+- **WSL** では、Linux の実行ファイル `ask-reason` が規則に当て、hook に答え、記録を書きます。ウィンドウは Windows の
+  `ask-reason.exe` (`PATH` から、または `ASK_REASON_EXE` のパス) で開きます。
+- **WSL でない Linux** ではウィンドウを出さず、記録だけを残します (答える人がいないので、待つ規則はコマンドを止めます)。
+
+## 入れ方
+
+### release から
+
+[releases](https://github.com/pollenjp/ask-reason/releases) から落とします:
+
+- `ask-reason-windows.zip`: `ask-reason.exe` と、エージェント向けの手引き (`SKILL.md`)、README、ライセンス。
+  `ask-reason.exe` を `PATH` のディレクトリに置きます。署名していないので、スマート アプリ コントロールや SmartScreen が
+  止めることがあります。
+- `ask-reason-x86_64-linux` か `ask-reason-aarch64-linux`: Linux と WSL の実行ファイル (static)。`ask-reason` という名前で
+  `PATH` に置きます。
+
+WSL のマシンには両方を入れます: WSL に Linux の実行ファイルを、Windows に `ask-reason.exe` を。WSL は自分の `PATH` に
+足す Windows の `PATH` から `ask-reason.exe` を探します。見つからないときは `ASK_REASON_EXE` にそのパス (例
+`/mnt/c/Users/me/bin/ask-reason.exe`) を入れます。
+
+どの成果物にも `.sha256` を添えています。動かす前に確かめてください:
+
+```sh
+sha256sum -c ask-reason-x86_64-linux.sha256
+```
+
+```powershell
+(Get-FileHash ask-reason-windows.zip -Algorithm SHA256).Hash   # ask-reason-windows.zip.sha256 の最初の語と比べる
+```
+
+### Nix で (Linux と WSL)
+
+```sh
+nix profile install github:pollenjp/ask-reason
+```
+
+## hook
+
+hook は、シェルのコマンドの前**と**後に登録します。後の hook がウィンドウを閉じます。後の hook が無いと、ウィンドウは
+エージェントが終わるか 10 分たつと閉じます。
+
+> **hook の timeout は、答えを待つ時間 (60 秒) より長くしてください** (下の例は 90 秒)。timeout で hook を止めた
+> エージェントは、hook が無かったかのようにコマンドを進めます。Claude Code の既定の timeout は 60 秒です。
+
+Claude Code は `~/.claude/settings.json` に、exec の形で書きます (シェルがコマンドを読みません):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 90 }]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [{ "type": "command", "command": "ask-reason", "args": ["hook", "claude"], "timeout": 30 }]
+      }
+    ]
+  }
+}
+```
+
+Windows ではコマンドは `ask-reason.exe` です (`PATH` に無ければフルパス)。
+
+Codex CLI は `~/.codex/hooks.json` (`%USERPROFILE%\.codex\hooks.json`) に書きます。Codex は `/hooks` で信頼した後に
+動かします:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "ask-reason hook codex", "timeout": 90 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "ask-reason hook codex", "timeout": 30 }] }
+    ]
+  }
+}
+```
+
+Antigravity CLI (`agy`) は `~/.gemini/config/hooks.json` (か、信頼した workspace の `.agents/hooks.json`) に書きます。
+いちばん上の key が hook の名前です:
+
+```json
+{
+  "ask-reason": {
+    "PreToolUse": [
+      { "matcher": "run_command", "hooks": [{ "type": "command", "command": "ask-reason hook agy", "timeout": 90 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "run_command", "hooks": [{ "type": "command", "command": "ask-reason hook agy", "timeout": 30 }] }
+    ]
+  }
+}
+```
+
+Codex と agy はコマンドを文字列で読みます。Windows で `ask-reason.exe` が `PATH` に無いときは、そのシェルが読む形で
+フルパスを書きます:
+
+- Codex は PowerShell で読みます: `"commandWindows": "& 'C:\\path\\to\\ask-reason.exe' hook codex"`
+- agy は `cmd /c` で読みます: `"command": "\"C:\\path\\to\\ask-reason.exe\" hook agy"`
+
+hook が呼び出しにすること:
+
+| | Claude Code | Codex CLI | Antigravity CLI |
+| --- | --- | --- | --- |
+| 見る呼び出し | Bash と PowerShell の tool | シェルの tool (`Bash`) | `run_command` |
+| 読むシェル | Bash (PowerShell の tool は PowerShell) | Bash (Windows では PowerShell) | Bash (Windows では PowerShell) |
+| コマンドに理由が無いときの理由 | 呼び出しの `description` | 無し (`ASK_REASON` を書く) | 呼び出しの `toolSummary` |
+| コマンドを進めるとき | 何も出さない | 何も出さない | `{"decision":"allow"}` (何も許可しない) |
+| 断るとき | `permissionDecision: "deny"` と、どうするか | 同じ | `{"decision":"deny"}` と、どうするか |
+
+- Claude Code の `plan` と `dontAsk` のモードでは、hook は何もしません。
+- hook が見るのは、コマンドの字から読めるコマンドです。`env`・`sudo`・`timeout`・`nix develop --command`・
+  `bash -c '…'`・`eval`・`pwsh -Command '…'` の奥も見ます。引用符の中の語・here document・コメントはコマンドでなく、
+  script の中で動くものは見えません。
+- 終了コード 2 (エージェントが「止める」と読む) は使いません。
+
+## 理由の書き方
+
+Bash では、コマンドの直前に:
+
+```sh
+ASK_REASON='修正を origin に push するために GitHub にサインインする' gh auth login --web
+```
+
+PowerShell では、コマンドの前の文として:
+
+```powershell
+$env:ASK_REASON = 'ビルドを止めている印刷スプーラーを再起動する'; gsudo Restart-Service Spooler
+```
+
+同じコマンドラインの前の方の `export ASK_REASON='…'` も数えます。コマンドに理由が無ければ、Claude Code の呼び出しの説明か、
+Antigravity の呼び出しの要約が理由になります。規則は既定で理由を求めます。理由が無ければ hook はコマンドを断り、理由の
+書き方をエージェントに返します。`ask-reason --skill` は、同じことを書いたエージェント向けの手引きを出します。
+
+## 規則
+
+既定の規則 (`ask-reason rules` が、効いている規則を出します):
+
+| 名前 | 当てるもの | 求めるもの | 待つ |
+| --- | --- | --- | --- |
+| `gsudo` | `gsudo` | 管理者の権限 (UAC) | はい |
+| `windows-sudo` | Windows の `sudo`、WSL からの `sudo.exe` (Linux の `sudo` は含めない) | 管理者の権限 (UAC) | はい |
+| `runas` | `runas` | 別のユーザーのパスワード | はい |
+| `start-process-runas` | PowerShell の `Start-Process` (`start`・`saps`) と `RunAs` | 管理者の権限 (UAC) | はい |
+| `gh-auth-login` | `gh auth login` | ブラウザでの GitHub へのサインイン | いいえ |
+| `gh-auth-refresh` | `gh auth refresh` | GitHub CLI の権限の追加 | いいえ |
+| `az-login` | `az login` | ブラウザでの Azure へのサインイン | いいえ |
+| `gcloud-auth-login` | `gcloud auth login` | ブラウザでの Google Cloud へのサインイン | いいえ |
+| `gcloud-adc-login` | `gcloud auth application-default login` | Google Cloud のプログラム用の認証情報 | いいえ |
+| `aws-sso-login` | `aws sso login` | AWS IAM Identity Center へのサインイン | いいえ |
+
+自分の規則は JSON のファイルに書きます: Windows は `%LOCALAPPDATA%\ask-reason\rules.json`、Linux と WSL は
+`${XDG_CONFIG_HOME:-~/.config}/ask-reason/rules.json`、または `ASK_REASON_RULES` のパス。ask-reason は呼び出しのたびに
+読み、書きません。
+
+```json
+{
+  "rules": [
+    {
+      "name": "terraform-apply",
+      "match": { "program": "terraform", "args": ["apply"] },
+      "ask": { "en": "Changes to the cloud resources of this repository.", "ja": "この repo のクラウドの資源を変えます。" },
+      "kind": "approval",
+      "wait": true
+    },
+    {
+      "name": "gh-auth-login",
+      "match": { "program": "gh", "args": ["auth", "login"] },
+      "display": "toast",
+      "require-reason": false
+    }
+  ],
+  "disable": ["gh-auth-refresh"]
+}
+```
+
+| 欄 | 既定 | 意味 |
+| --- | --- | --- |
+| `name` | (要る) | 規則の名前。既定の規則と同じ名前なら置き換える |
+| `match` | (要る) | object か、object の list (どれかに当たればよい)。中身は次の欄 |
+| `match.program` | (要る) | ファイル名かその list。大文字小文字を問わず、`.exe` を外して比べる (`gh` は `gh.exe` に当たる)。`.exe` を付けた名前はそのファイルだけに当たる |
+| `match.args` | `[]` | プログラムの後に続く語 (大文字小文字を問わない) |
+| `match.contains` | `[]` | 引数のどこかにそれぞれある語 (`-Verb:RunAs` は `-Verb` と `RunAs` として数える) |
+| `match.shell` | どちらも | `bash` か `powershell`: コマンドを読むシェル |
+| `match.platform` | どこでも | `windows`・`wsl`・`linux` |
+| `ask` | `kind` から | 求めること: 文か `{"en": …, "ja": …}` |
+| `where` | `kind` から | その画面がふつう出る所 |
+| `kind` | `other` | `uac`・`login`・`approval`・`device`・`other`: ウィンドウの印と絵 |
+| `wait` | `false` | 「続ける」を待つ (「やめる」・答えなしなら hook はコマンドを断る) |
+| `require-reason` | `true` | 理由の無いコマンドを断る |
+| `display` | `window` | `window` か `toast` (トーストは待てない) |
+| `disable` | `[]` | 外す既定の規則の名前 |
+
+誤りのあるファイル: 誤りのある規則は使いません (JSON でなければ全部)。hook は stderr に注意を出し、`ask-reason rules` は
+誤りを出して終了コード 2 で終わります。
+
+## `run`・`show`・`close`
+
+```sh
+ask-reason run --reason '開発用の証明書を入れ直す' -- gsudo certutil -addstore Root dev.crt
+```
+
+`run` はコマンドが動く間ウィンドウを出し、コマンドの終了コードで終わります。コマンドが当たる規則 (か `--rule <名前>`) を
+使い、`--wait` なら「続ける」を待ってからコマンドを動かします。理由は `--reason`、無ければ環境の `ASK_REASON` です。
+
+ほかの道具は、自分でウィンドウを出して閉じられます:
+
+```sh
+id=$(ask-reason show --reason 'deploy のためにサインインする' --rule az-login --command 'az login')
+az login
+ask-reason close --id "$id"
+```
+
+`show --wait` は答えを待ち、id の次の行に答え (`continue`・`stop`・`timeout`) を出します。オプション:
+
+| オプション | 意味 |
+| --- | --- |
+| `--reason <文>` | 理由 (既定: `ASK_REASON`) |
+| `--rule <名前>` | 求めること・種類・待つか・出し方をこの規則から取る |
+| `--ask <文>`・`--kind <種類>` | 求めること (規則の代わり) |
+| `--wait`・`--timeout <秒>` | 「続ける」「やめる」を、この秒だけ待つ (既定 60) |
+| `--toast` | ウィンドウの代わりにトーストを出す |
+| `--command <文>` (show) | 見せるコマンド |
+| `--id <id>` (show) | ウィンドウの id (既定: 新しく作る) |
+| `--agent <名前>`・`--pid <pid>`・`--session <id>`・`--cwd <dir>` (show) | 誰が・どこで求めるか。その process が終わるとウィンドウは閉じる |
+
+## 記録
+
+Windows は `%LOCALAPPDATA%\ask-reason\log.jsonl`、Linux と WSL は `${XDG_STATE_HOME:-~/.local/state}/ask-reason/log.jsonl`
+です (1 MiB で `log.1.jsonl` に回します)。1 つの呼び出しは、`start` (ウィンドウが開いた・hook が断った・ウィンドウを
+出せなかった)、「続ける」の後の `answer`、`end` (コマンドが終わった・やめた・答えが無かった) を持ち、時刻・エージェント・
+その process と会話・ディレクトリ・repo・branch・規則・理由とその出どころ・秘密を伏せたコマンドを書きます。
+
+```sh
+ask-reason log              # 直近 1 日
+ask-reason log --since 2h   # 30m・2h・1d …
+ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の JSON で
+```
+
+## 終了コード
+
+| コード | 意味 |
+| --- | --- |
+| コマンドのもの | `run`: コマンドが動いた |
+| 0 | `show`・`close`・`hook` が済んだ (hook は断るときも 0 で、答えの JSON で断る) |
+| 1 | ウィンドウを開けなかった。引数の誤った `hook` (2 は使わない) |
+| 2 | 引数の誤り・規則のファイルの誤り (`rules`) |
+| 3 | `run --wait`・`show --wait` で「やめる」・時間切れ |
+| 127 | コマンドか、(WSL からの) `ask-reason.exe` が見つからない |
+
+## 環境変数
+
+| 変数 | 意味 |
+| --- | --- |
+| `ASK_REASON` | `run` と `show` の理由。コマンドの前に書けば hook が読む理由 |
+| `ASK_REASON_LANG` | `en` (既定) か `ja` |
+| `ASK_REASON_RULES` | 規則のファイルのパス |
+| `ASK_REASON_EXE` | WSL: `ask-reason.exe` のパス (既定: `PATH` から探す) |
+
+## 止められないもの
+
+- 同じアカウントのプログラムは、ウィンドウ・トースト・記録を偽れ、「続ける」も押せます。ask-reason が見せるのは事実で、
+  証明ではありません。
+- **ask-reason のウィンドウが出ていない確認の画面が合図です。** 拒否してください。hook が見ていないコマンド (script の中・
+  動いている会話に打ったもの) や、エージェントでないプログラムが後ろにいるかもしれません。
+- hook が見るのはコマンドの字だけです。script の中で動くものは見えません。
+- timeout で hook を止めたエージェントは、コマンドを進めます。hook の timeout は答えを待つ時間より長くしてください。
+- WSL でない Linux ではウィンドウを出さず、記録だけです。
+
+## 開発
+
+```sh
+nix develop path:./nix                  # Rust・shellcheck・shfmt・jq
+cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test --workspace
+# ask-reason.exe は別の Cargo workspace: crates/ask-reason-win で、Windows で cargo test --workspace
+# (Linux では持ち運べる部分だけ)
+```
+
+repo の作りと決まりは [AGENTS.md](AGENTS.md) にあります。
+
+## ライセンス
+
+MIT OR Apache-2.0 のどちらかを選べます ([LICENSE-MIT](LICENSE-MIT)・[LICENSE-APACHE](LICENSE-APACHE))。
