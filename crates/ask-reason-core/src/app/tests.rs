@@ -210,18 +210,20 @@ fn agy(event: &str, command: &str, summary: &str) -> String {
     .to_string()
 }
 
-/// The permission modes in which the hook works: all of Claude Code's but `plan` (Codex sends `default` or
-/// `bypassPermissions`).
-const MODES: [&str; 5] = [
+/// Claude Code's permission modes (Codex sends `default` or `bypassPermissions`): the hook does the same in all of
+/// them.
+const MODES: [&str; 6] = [
     "default",
     "acceptEdits",
+    "plan",
     "auto",
     "dontAsk",
     "bypassPermissions",
 ];
 
-/// A call of `agent`'s hook in `mode` (agy's calls carry none), with `reason` as the call's description (Claude Code),
-/// written in the command (Codex), or as the call's summary (agy); an empty `reason` gives none.
+/// A call of `agent`'s hook in `mode` (`None`: without a mode, as agy's calls always are), with `reason` as the call's
+/// description (Claude Code), written in the command (Codex), or as the call's summary (agy); an empty `reason` gives
+/// none.
 fn call_of(agent: &str, mode: Option<&str>, event: &str, command: &str, reason: &str) -> String {
     let input = match agent {
         "claude" => claude(event, command, reason),
@@ -230,9 +232,11 @@ fn call_of(agent: &str, mode: Option<&str>, event: &str, command: &str, reason: 
         _ => agy(event, command, reason),
     };
     let mut v: Value = serde_json::from_str(&input).unwrap();
-    if let Some(mode) = mode {
-        v["permission_mode"] = json!(mode);
-    }
+    let call = v.as_object_mut().unwrap();
+    match mode {
+        Some(mode) => call.insert("permission_mode".into(), json!(mode)),
+        None => call.remove("permission_mode"),
+    };
     v.to_string()
 }
 
@@ -435,10 +439,11 @@ fn a_waiting_rule_waits_and_denies_unless_continue() {
 }
 
 #[test]
-fn every_mode_but_plan_shows_waits_and_denies_alike() {
+fn every_mode_shows_waits_and_denies_alike() {
     let mut calls: Vec<(&str, Option<&str>)> = Vec::new();
     for agent in ["claude", "codex"] {
         calls.extend(MODES.map(|mode| (agent, Some(mode))));
+        calls.push((agent, None));
     }
     calls.push(("agy", None));
     for (agent, mode) in calls {
@@ -507,27 +512,8 @@ fn every_mode_but_plan_shows_waits_and_denies_alike() {
 }
 
 #[test]
-fn the_plan_mode_other_commands_and_garbage_are_left_alone() {
+fn other_commands_and_garbage_are_left_alone() {
     let p = Fake::new(Os::Linux);
-    for agent in ["claude", "codex"] {
-        for (command, reason) in [
-            ("gh auth login", "Sign in"),
-            ("gsudo whoami", "Check the rights"),
-            ("az login", ""),
-        ] {
-            for event in ["PreToolUse", "PostToolUse"] {
-                assert_eq!(
-                    cli(
-                        &p,
-                        &["hook", agent],
-                        &call_of(agent, Some("plan"), event, command, reason)
-                    ),
-                    (0, String::new(), String::new()),
-                    "{agent} {event} {command}"
-                );
-            }
-        }
-    }
     for input in [
         claude("PreToolUse", "git status", "Status"),
         claude("PreToolUse", "echo 'gh auth login'", "Echo"),

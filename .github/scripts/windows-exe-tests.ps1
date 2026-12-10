@@ -302,22 +302,23 @@ $post = $pre.Replace('PreToolUse', 'PostToolUse')
 $p = Start-Ask @('hook', 'claude') $post
 Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0) 'the hook after the command exits 0'
 if ($h -ne [IntPtr]::Zero) { Check (Wait-Gone $h) 'the hook after the command closes the window' }
-# Claude Code's dontAsk mode is no different; in its plan mode the hook does nothing
+# Claude Code's dontAsk and plan modes are no different
 $mode = '"permission_mode":"default"'
-$dontAsk = $pre.Replace($mode, '"permission_mode":"dontAsk"').Replace('toolu_hook_1', 'toolu_hook_2').Replace('open the pull request', 'push the fix')
-$p = Start-Ask @('hook', 'claude') $dontAsk
-Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0 -and (Out-Of $p) -eq '') 'the hook in dontAsk mode lets the command go on'
-$h = Wait-Window 'ask-reason-window' 'push the fix' 3000
-Check ($h -ne [IntPtr]::Zero) 'the window of the hook is up in dontAsk mode'
-$dontAskPost = $dontAsk.Replace('PreToolUse', 'PostToolUse')
-$p = Start-Ask @('hook', 'claude') $dontAskPost
-Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0) 'the hook after the command exits 0 in dontAsk mode'
-if ($h -ne [IntPtr]::Zero) { Check (Wait-Gone $h) 'the hook after the command closes the window in dontAsk mode' }
-$plan = $pre.Replace($mode, '"permission_mode":"plan"').Replace('toolu_hook_1', 'toolu_hook_3').Replace('open the pull request', 'plan the change')
-Check ($pre.Contains($mode) -and $dontAsk.Contains('"dontAsk"') -and $plan.Contains('"plan"')) 'the calls carry the modes'
-$p = Start-Ask @('hook', 'claude') $plan
-Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0 -and (Out-Of $p) -eq '') 'the hook in plan mode lets the command go on'
-Check ((Wait-Window 'ask-reason-window' 'plan the change' 1500) -eq [IntPtr]::Zero) 'the hook in plan mode shows no window'
+Check ($pre.Contains($mode)) 'the call of the hook carries its mode'
+$n = 1
+foreach ($m in 'dontAsk', 'plan') {
+  $n++
+  $inMode = $pre.Replace($mode, '"permission_mode":"' + $m + '"').Replace('toolu_hook_1', "toolu_hook_$n").Replace('open the pull request', "push the fix in $m mode")
+  Check ($inMode.Contains('"permission_mode":"' + $m + '"')) "the call carries the $m mode"
+  $p = Start-Ask @('hook', 'claude') $inMode
+  Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0 -and (Out-Of $p) -eq '') "the hook in $m mode lets the command go on"
+  $h = Wait-Window 'ask-reason-window' "push the fix in $m mode" 3000
+  Check ($h -ne [IntPtr]::Zero) "the window of the hook is up in $m mode"
+  $inModePost = $inMode.Replace('PreToolUse', 'PostToolUse')
+  $p = Start-Ask @('hook', 'claude') $inModePost
+  Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0) "the hook after the command exits 0 in $m mode"
+  if ($h -ne [IntPtr]::Zero) { Check (Wait-Gone $h) "the hook after the command closes the window in $m mode" }
+}
 # Codex gives no description: a command without a reason is denied, with how to give one
 $codex = @{
   session_id = 's'; hook_event_name = 'PreToolUse'; permission_mode = 'default'; tool_name = 'Bash'
