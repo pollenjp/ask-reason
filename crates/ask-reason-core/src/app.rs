@@ -1,0 +1,1268 @@
+//! The command line of ask-reason, the same on every system: `run`, `show`, `close`, `hook`, `rules`, `log` and
+//! `--skill`. What depends on the system (opening a window and waiting for its answer, finding processes, starting a
+//! command) goes through [`Platform`]: `ask-reason.exe` on Windows, the Linux executable on WSL (which opens windows
+//! through `ask-reason.exe`) and on Linux without WSL (which opens none and only keeps the log).
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::hook::{self, Event, HookAgent};
+use crate::lang::{self, Lang};
+use crate::log::{self, Answer, End, Ended, Start, Started};
+use crate::messages::{self, PREFIX};
+use crate::request::{
+    self, Agent, Both, Caller, Display, Kind, Place, ReasonSource, Request, Trigger,
+};
+use crate::rules::{self, Os, Rule, Rules};
+use crate::shell::{self, Invocation, program_name};
+use crate::{logview, mask, place, reason, retry, text, time};
+
+/// The guide for agents (`ask-reason --skill`).
+pub const SKILL: &str = include_str!("../../../skill/SKILL.md");
+/// The version of ask-reason.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The variable that carries a request to `ask-reason.exe show --payload-env` (from WSL).
+pub const ENV_PAYLOAD: &str = "ASK_REASON_PAYLOAD";
+/// Exit code: the person chose Stop, or nobody answered in time.
+pub const EXIT_STOP: i32 = 3;
+/// Exit code: the command (or `ask-reason.exe` from WSL) was not found.
+pub const EXIT_NOT_FOUND: i32 = 127;
+/// Exit code: a wrong argument, or errors in the rules file (`rules`).
+pub const EXIT_USAGE: i32 = 2;
+/// How old an open-window note of the hook may get before it is dropped (seconds).
+const OPEN_MAX_AGE: i64 = 24 * 3600;
+
+/// A process: its id, when it started (a number of the system, to tell a reused id; 0: not known) and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: u32,
+    pub started: u64,
+    pub name: String,
+}
+
+/// Why no window opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoWindow {
+    /// Linux without WSL: no windows at all.
+    Unsupported,
+    /// WSL: `ask-reason.exe` was not found.
+    ExeMissing,
+    /// The window could not start.
+    Failed(String),
+}
+
+impl NoWindow {
+    pub fn why(&self, lang: Lang) -> String {
+        match self {
+            NoWindow::Unsupported => messages::unsupported(lang).to_owned(),
+            NoWindow::ExeMissing => messages::exe_missing(lang).to_owned(),
+            NoWindow::Failed(e) => e.clone(),
+        }
+    }
+
+    /// The word recorded in the log.
+    fn tag(&self) -> &'static str {
+        match self {
+            NoWindow::Unsupported => "unsupported",
+            NoWindow::ExeMissing => "exe-missing",
+            NoWindow::Failed(_) => "failed",
+        }
+    }
+}
+
+/// The window (or toast) that does not wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    Window,
+    Toast,
+    No(NoWindow),
+}
+
+/// The answer of a window that waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Continue,
+    Stop,
+    Timeout,
+    No(NoWindow),
+}
+
+/// How a command that `run` started ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran {
+    Exit(i32),
+    NotFound,
+    Failed(String),
+}
+
+/// What depends on the system.
+pub trait Platform {
+    fn os(&self) -> Os;
+    /// The WSL distribution.
+    fn distro(&self) -> Option<String> {
+        None
+    }
+    fn env(&self, key: &str) -> Option<String>;
+    fn cwd(&self) -> Option<PathBuf>;
+    /// UNIX seconds now.
+    fn epoch(&self) -> i64;
+    /// This process.
+    fn this(&self) -> Option<Proc>;
+    /// The parent process.
+    fn parent(&self) -> Option<Proc>;
+    /// The nearest ancestor whose name (lowercase, without `.exe`) is one of `names`; when none is, and `fallback`,
+    /// the nearest one that is not a shell or a wrapper.
+    fn ancestor(&self, names: &[&str], fallback: bool) -> Option<Proc>;
+    /// Opens a window (or a toast) that does not wait and returns once it is up. `watch`: its end closes the window.
+    fn show(&self, req: &Request, watch: Option<&Proc>) -> Shown;
+    /// Opens a window that waits and returns its answer. After Continue the window stays, without its buttons, until
+    /// it is closed.
+    fn ask(&self, req: &Request, watch: Option<&Proc>) -> Asked;
+    /// Closes the window of `id` (nothing when there is none).
+    fn close(&self, id: &str);
+    /// Runs a command with this process's standard streams, and returns how it ended.
+    fn run(&self, argv: &[String]) -> Ran;
+}
+
+/// Runs the command line `args` (without the program's name). Returns the exit code.
+pub fn main(
+    args: &[String],
+    p: &dyn Platform,
+    stdin: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let lang = lang::resolve(&|k| p.env(k));
+    let rest = args.get(1..).unwrap_or(&[]);
+    match args.first().map(String::as_str) {
+        None => {
+            let _ = err.write_all(messages::usage(lang).as_bytes());
+            EXIT_USAGE
+        }
+        Some("-h" | "--help" | "help") => {
+            let _ = out.write_all(messages::usage(lang).as_bytes());
+            0
+        }
+        Some("-V" | "--version" | "version") => {
+            let _ = writeln!(out, "ask-reason {VERSION}");
+            0
+        }
+        Some("--skill") => {
+            let _ = out.write_all(SKILL.as_bytes());
+            0
+        }
+        Some("run") => run(rest, p, lang, out, err),
+        Some("show") => show(rest, p, lang, out, err),
+        Some("close") => close(rest, p, lang, err),
+        Some("hook") => hook_cmd(rest, p, lang, stdin, out, err),
+        Some("rules") => rules_cmd(rest, p, lang, out, err),
+        Some("log") => logview::run(rest, state_dir(p).as_deref(), p.epoch(), lang, out, err),
+        Some(other) => {
+            let _ = writeln!(err, "{PREFIX}unknown command: {other}");
+            let _ = err.write_all(messages::usage(lang).as_bytes());
+            EXIT_USAGE
+        }
+    }
+}
+
+/// The state directory (the log and the notes of open windows).
+pub fn state_dir(p: &dyn Platform) -> Option<PathBuf> {
+    log::state_dir(p.os() == Os::Windows, &|k| p.env(k))
+}
+
+fn load_rules(p: &dyn Platform) -> Rules {
+    rules::load(rules::default_path(p.os() == Os::Windows, &|k| p.env(k)).as_deref())
+}
+
+fn append(p: &dyn Platform, line: &str) {
+    if let Some(dir) = state_dir(p) {
+        log::append(&dir, line);
+    }
+}
+
+/// The note of an open window, kept as `open/<id>.json` for the call `id`: for the hook after the command, for `close`
+/// and for a retry of a command that the person continued.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Note {
+    /// The window's id: the call's own, or that of the call whose window a retry took over.
+    id: String,
+    /// When that call started.
+    epoch: i64,
+    /// A toast, or no window: nothing to close.
+    nothing_to_close: bool,
+    /// The person chose Continue in the window of the hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continued: Option<Continued>,
+    /// The call is a retry that took over the window: when it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry: Option<i64>,
+}
+
+/// What a retry of a continued command has to match.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Continued {
+    /// When the person chose Continue.
+    epoch: i64,
+    agent: String,
+    session: String,
+    /// [`retry::digest`] of the command.
+    command: String,
+}
+
+impl Note {
+    fn new(id: &str, epoch: i64, nothing_to_close: bool) -> Note {
+        Note {
+            id: id.to_owned(),
+            epoch,
+            nothing_to_close,
+            continued: None,
+            retry: None,
+        }
+    }
+}
+
+/// Keeps `note` for the call `id` (and drops the notes older than [`OPEN_MAX_AGE`]).
+fn remember(p: &dyn Platform, id: &str, note: &Note) {
+    let Some(dir) = state_dir(p).map(|d| d.join("open")) else {
+        return;
+    };
+    if log::ensure_dir(&dir).is_err() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let now = std::time::SystemTime::now();
+        for e in entries.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age.as_secs() as i64 > OPEN_MAX_AGE);
+            if old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    if let Ok(text) = serde_json::to_string(note) {
+        let _ = std::fs::write(dir.join(format!("{id}.json")), text);
+    }
+}
+
+/// The note of the call `id`, taken away.
+fn recall(p: &dyn Platform, id: &str) -> Option<Note> {
+    if !request::valid_id(id) {
+        return None;
+    }
+    let path = state_dir(p)?.join("open").join(format!("{id}.json"));
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_str(&text).ok()
+}
+
+/// Writes the end of the call `id` whose note is `note`: of the call whose window it was, and of the retry that took
+/// it over.
+fn note_ended(p: &dyn Platform, id: &str, note: &Note) {
+    let now = time::at(p.epoch());
+    append(
+        p,
+        &log::line(&End::of(&note.id, &now, note.epoch, Ended::Closed, None)),
+    );
+    if let Some(started) = note.retry {
+        append(
+            p,
+            &log::line(&End::of(id, &now, started, Ended::Closed, None)),
+        );
+    }
+}
+
+/// When `call` runs again, with only `OPREASON_` variables set in front, a command that the person continued in the
+/// same session less than [`retry::SECONDS`] ago and whose call has not ended: takes that window over for `call`
+/// (`epoch`: its start) and returns the id of the first call. A window serves one retry.
+fn take_over(p: &dyn Platform, call: &hook::Call, epoch: i64) -> Option<String> {
+    let session = call.session.as_deref()?;
+    let behind = retry::behind_prefix(call.dialect, &call.command)?;
+    let digest = retry::digest(behind);
+    let dir = state_dir(p)?.join("open");
+    let mut found: Option<(i64, PathBuf, Note)> = None;
+    for e in std::fs::read_dir(&dir).ok()?.flatten() {
+        let path = e.path();
+        let Some(note) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Note>(&t).ok())
+        else {
+            continue;
+        };
+        let Some(c) = &note.continued else {
+            continue;
+        };
+        let fits = c.agent == call.agent.name()
+            && c.session == session
+            && c.command == digest
+            && (0..=retry::SECONDS).contains(&(epoch - c.epoch));
+        if fits && found.as_ref().is_none_or(|(at, _, _)| c.epoch > *at) {
+            found = Some((c.epoch, path, note));
+        }
+    }
+    let (_, path, first) = found?;
+    // another hook may take it at the same time: only the one that removes the note has it
+    std::fs::remove_file(&path).ok()?;
+    let id = first.id.clone();
+    let note = Note {
+        continued: None,
+        retry: Some(epoch),
+        ..first
+    };
+    remember(p, &hook::window_id(call), &note);
+    Some(id)
+}
+
+/// The place: the directory (shown with `~`), its repository and branch, the WSL distribution.
+fn place_of(p: &dyn Platform, dir: Option<&str>) -> Place {
+    let dir = dir
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir())
+        .or_else(|| p.cwd());
+    let info = dir.as_deref().map(place::detect).unwrap_or_default();
+    let home = p.env(if p.os() == Os::Windows {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    });
+    Place {
+        cwd: dir
+            .map(|d| place::tilde(&d.display().to_string(), home.as_deref()))
+            .unwrap_or_default(),
+        repo: info.repo,
+        branch: info.branch,
+        distro: p.distro(),
+    }
+}
+
+/// Who calls `run` or `show`: an agent among the parent processes, else a person.
+fn caller_of(
+    p: &dyn Platform,
+    agent: Option<Agent>,
+    pid: Option<u32>,
+    session: Option<String>,
+) -> Caller {
+    let found = p.ancestor(&["claude", "codex", "agy", "antigravity"], false);
+    let by_name = found.as_ref().map(|f| program_name(&f.name));
+    let agent = agent.unwrap_or(match by_name.as_deref() {
+        Some("claude") => Agent::Claude,
+        Some("codex") => Agent::Codex,
+        Some("agy" | "antigravity") => Agent::Agy,
+        _ if p.env("CLAUDECODE").as_deref() == Some("1") => Agent::Claude,
+        _ => Agent::Person,
+    });
+    let pid = pid
+        .or(found.map(|f| f.pid))
+        .or_else(|| p.parent().map(|x| x.pid));
+    let session = session.or_else(|| {
+        (agent == Agent::Claude)
+            .then(|| p.env("CLAUDE_CODE_SESSION_ID"))
+            .flatten()
+    });
+    Caller {
+        agent,
+        pid,
+        session,
+        terminal: p.env("HC_TERMINAL_ID").filter(|t| !t.is_empty()),
+    }
+}
+
+/// What the window says about the asking and how it behaves: from the rule, with what the options say instead.
+struct Asking {
+    rule: Option<String>,
+    kind: Kind,
+    ask: Both,
+    where_: Both,
+    wait: bool,
+    display: Display,
+}
+
+fn asking(rule: Option<&Rule>, o: &Opts) -> Asking {
+    let kind = o.kind.or(rule.map(|r| r.kind)).unwrap_or_default();
+    Asking {
+        rule: rule.map(|r| r.name.clone()),
+        kind,
+        ask: match (&o.ask, rule) {
+            (Some(a), _) => Both::same(a),
+            (None, Some(r)) => r.ask.clone(),
+            (None, None) => rules::ask_of(kind),
+        },
+        where_: match (o.kind, rule) {
+            (None, Some(r)) => r.where_text(),
+            _ => rules::where_of(kind),
+        },
+        wait: o.wait || rule.is_some_and(|r| r.wait),
+        display: if o.toast {
+            Display::Toast
+        } else {
+            rule.map_or(Display::Window, |r| r.display)
+        },
+    }
+}
+
+/// A request from its parts.
+#[allow(clippy::too_many_arguments)]
+fn request_of(
+    p: &dyn Platform,
+    id: String,
+    trigger: Trigger,
+    epoch: i64,
+    a: Asking,
+    timeout: u64,
+    reason: (Option<String>, Option<ReasonSource>),
+    caller: Caller,
+    place: Place,
+    command: &str,
+) -> Request {
+    let shown = text::command_lines(command);
+    Request {
+        v: request::VERSION,
+        id,
+        trigger,
+        lang: lang::resolve(&|k| p.env(k)).code().to_owned(),
+        time: time::at(epoch).hms,
+        epoch,
+        kind: a.kind,
+        display: a.display,
+        wait: a.wait,
+        timeout,
+        expire: request::EXPIRE_SECONDS,
+        rule: a.rule,
+        ask: a.ask,
+        where_: a.where_,
+        reason: reason.0,
+        reason_source: reason.1,
+        caller,
+        place,
+        command: text::clip(&shown, text::COMMAND_MAX, "…"),
+        command_chars: text::chars(&shown),
+    }
+}
+
+/// The options of `run` and `show`.
+#[derive(Debug, Default)]
+struct Opts {
+    reason: Option<String>,
+    ask: Option<String>,
+    kind: Option<Kind>,
+    rule: Option<String>,
+    command: Option<String>,
+    wait: bool,
+    timeout: Option<u64>,
+    toast: bool,
+    id: Option<String>,
+    agent: Option<Agent>,
+    pid: Option<u32>,
+    session: Option<String>,
+    cwd: Option<String>,
+    payload_env: bool,
+    /// `run`: the command.
+    rest: Vec<String>,
+}
+
+/// Reads the options in `args`. `run`: the first word that is not an option (or the words after `--`) starts the
+/// command; `show` takes its own options too.
+fn parse_opts(args: &[String], run: bool) -> Result<Opts, String> {
+    let mut o = Opts::default();
+    let mut k = 0;
+    while k < args.len() {
+        let a = &args[k];
+        if a == "--" {
+            if !run {
+                return Err("show takes no command after --; use --command".to_owned());
+            }
+            o.rest = args[k + 1..].to_vec();
+            break;
+        }
+        if !a.starts_with("--") {
+            if run {
+                o.rest = args[k..].to_vec();
+                break;
+            }
+            return Err(format!("unexpected argument: {a}"));
+        }
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_owned())),
+            None => (a.as_str(), None),
+        };
+        let mut value = || -> Result<String, String> {
+            if let Some(v) = &inline {
+                return Ok(v.clone());
+            }
+            k += 1;
+            args.get(k)
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        let show_only = matches!(
+            name,
+            "--command" | "--id" | "--agent" | "--pid" | "--session" | "--cwd" | "--payload-env"
+        );
+        if run && show_only {
+            return Err(format!("{name} is an option of show"));
+        }
+        match name {
+            "--reason" => o.reason = Some(value()?),
+            "--ask" => o.ask = Some(value()?).filter(|s| !s.trim().is_empty()),
+            "--kind" => {
+                let v = value()?;
+                o.kind = Some(Kind::named(&v).ok_or(format!(
+                    "--kind must be uac, login, approval, device or other, not {v}"
+                ))?);
+            }
+            "--rule" => o.rule = Some(value()?),
+            "--command" => o.command = Some(value()?),
+            "--wait" if inline.is_none() => o.wait = true,
+            "--timeout" => {
+                let v = value()?;
+                o.timeout = Some(
+                    v.parse::<u64>()
+                        .ok()
+                        .filter(|s| (1..=3600).contains(s))
+                        .ok_or(format!("--timeout must be 1 to 3600 seconds, not {v}"))?,
+                );
+            }
+            "--toast" if inline.is_none() => o.toast = true,
+            "--id" => {
+                let v = value()?;
+                if !request::valid_id(&v) {
+                    return Err(format!(
+                        "--id must be 1 to 64 of A-Z a-z 0-9 . _ - (not starting with .), not {v}"
+                    ));
+                }
+                o.id = Some(v);
+            }
+            "--agent" => {
+                let v = value()?;
+                o.agent = Some(Agent::named(&v).ok_or(format!(
+                    "--agent must be claude, codex, agy or person, not {v}"
+                ))?);
+            }
+            "--pid" => {
+                let v = value()?;
+                o.pid = Some(
+                    v.parse::<u32>()
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or(format!("--pid must be a process id, not {v}"))?,
+                );
+            }
+            "--session" => o.session = Some(value()?).filter(|s| !s.is_empty()),
+            "--cwd" => o.cwd = Some(value()?),
+            "--payload-env" if inline.is_none() => o.payload_env = true,
+            _ => return Err(format!("unknown option: {a}")),
+        }
+        k += 1;
+    }
+    if o.wait && o.toast {
+        return Err("a toast cannot wait: --wait and --toast do not go together".to_owned());
+    }
+    Ok(o)
+}
+
+fn usage_error(lang: Lang, err: &mut dyn Write, e: &str) -> i32 {
+    let _ = writeln!(err, "{PREFIX}{e}");
+    let _ = err.write_all(messages::usage(lang).as_bytes());
+    EXIT_USAGE
+}
+
+/// The rule named by `--rule`, when it is in effect.
+fn rule_named<'a>(rules: &'a Rules, name: &Option<String>) -> Result<Option<&'a Rule>, String> {
+    match name {
+        None => Ok(None),
+        Some(n) => rules::named(&rules.rules, n)
+            .map(Some)
+            .ok_or_else(|| format!("no rule is named {n} (see ask-reason rules)")),
+    }
+}
+
+fn answer_word(a: &Asked) -> &'static str {
+    match a {
+        Asked::Continue => "continue",
+        Asked::Stop => "stop",
+        Asked::Timeout => "timeout",
+        Asked::No(_) => "no-window",
+    }
+}
+
+/// Writes the records of a window that waited, from its answer.
+fn record_asked(p: &dyn Platform, req: &Request, command: &str, asked: &Asked) {
+    let lang = req.lang();
+    match asked {
+        Asked::No(nw) => {
+            let why = format!("{}: {}", nw.tag(), nw.why(lang));
+            append(
+                p,
+                &log::line(&Start::of(req, command, Started::NoWindow, Some(&why))),
+            );
+        }
+        other => {
+            append(
+                p,
+                &log::line(&Start::of(req, command, Started::Shown, None)),
+            );
+            let now = time::at(p.epoch());
+            let line = match other {
+                Asked::Continue => log::line(&Answer::continued(&req.id, &now, req.epoch)),
+                Asked::Stop => log::line(&End::of(&req.id, &now, req.epoch, Ended::Stopped, None)),
+                _ => log::line(&End::of(&req.id, &now, req.epoch, Ended::Timeout, None)),
+            };
+            append(p, &line);
+        }
+    }
+}
+
+/// Writes the `start` record of a window that does not wait.
+fn record_shown(p: &dyn Platform, req: &Request, command: &str, shown: &Shown) {
+    let lang = req.lang();
+    let line = match shown {
+        Shown::Window => log::line(&Start::of(req, command, Started::Shown, None)),
+        Shown::Toast => log::line(&Start::of(req, command, Started::Toast, None)),
+        Shown::No(nw) => {
+            let why = format!("{}: {}", nw.tag(), nw.why(lang));
+            log::line(&Start::of(req, command, Started::NoWindow, Some(&why)))
+        }
+    };
+    append(p, &line);
+}
+
+fn show(
+    args: &[String],
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let o = match parse_opts(args, false) {
+        Ok(o) => o,
+        Err(e) => return usage_error(lang, err, &e),
+    };
+    if o.payload_env {
+        // from WSL: the request as the Linux side built it, which also keeps the log
+        let Some(req) = p.env(ENV_PAYLOAD).and_then(|t| Request::from_json(&t)) else {
+            let _ = writeln!(err, "{PREFIX}{ENV_PAYLOAD} holds no request");
+            return EXIT_USAGE;
+        };
+        return show_request(&req, None, p, out, err, false);
+    }
+    let rules = load_rules(p);
+    let rule = match rule_named(&rules, &o.rule) {
+        Ok(r) => r,
+        Err(e) => return usage_error(lang, err, &e),
+    };
+    let a = asking(rule, &o);
+    if a.wait && a.display == Display::Toast {
+        return usage_error(
+            lang,
+            err,
+            "a toast cannot wait (the rule shows a toast; leave out --wait or --rule)",
+        );
+    }
+    let epoch = p.epoch();
+    let id =
+        o.id.clone()
+            .unwrap_or_else(|| log::new_id(&time::at(epoch)));
+    let command = mask::mask_line(o.command.as_deref().unwrap_or(""));
+    let req = request_of(
+        p,
+        id,
+        Trigger::Show,
+        epoch,
+        a,
+        o.timeout.unwrap_or(request::WAIT_SECONDS),
+        reason::given(o.reason.as_deref(), p.env(reason::ENV_REASON).as_deref()),
+        caller_of(p, o.agent, o.pid, o.session.clone()),
+        place_of(p, o.cwd.as_deref()),
+        &command,
+    );
+    // by default the nearest caller that is not a shell: a shell may be gone right after `show` returns (Git Bash runs a
+    // Windows program from a stub process that ends with it)
+    let watch = match o.pid {
+        Some(pid) => Some(Proc {
+            pid,
+            started: 0,
+            name: String::new(),
+        }),
+        None => p.ancestor(&[], true).or_else(|| p.parent()),
+    };
+    show_request(&req, watch.as_ref(), p, out, err, true)
+}
+
+/// Shows `req` and prints its id (and the answer of a window that waits). `record`: write the records and the note of
+/// the open window (not for a request from WSL, whose Linux side keeps them).
+fn show_request(
+    req: &Request,
+    watch: Option<&Proc>,
+    p: &dyn Platform,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    record: bool,
+) -> i32 {
+    let lang = req.lang();
+    if req.wait {
+        let asked = p.ask(req, watch);
+        if record {
+            record_asked(p, req, &req.command, &asked);
+            if asked == Asked::Continue {
+                remember(p, &req.id, &Note::new(&req.id, req.epoch, false));
+            }
+        }
+        let _ = writeln!(out, "{}", req.id);
+        let _ = writeln!(out, "{}", answer_word(&asked));
+        return match asked {
+            Asked::Continue => 0,
+            Asked::Stop | Asked::Timeout => EXIT_STOP,
+            Asked::No(nw) => {
+                let _ = writeln!(err, "{PREFIX}{}", nw.why(lang));
+                match nw {
+                    NoWindow::ExeMissing => EXIT_NOT_FOUND,
+                    NoWindow::Unsupported => EXIT_STOP,
+                    NoWindow::Failed(_) => 1,
+                }
+            }
+        };
+    }
+    let shown = p.show(req, watch);
+    if record {
+        record_shown(p, req, &req.command, &shown);
+        remember(
+            p,
+            &req.id,
+            &Note::new(&req.id, req.epoch, shown != Shown::Window),
+        );
+    }
+    let _ = writeln!(out, "{}", req.id);
+    match shown {
+        Shown::Window | Shown::Toast => 0,
+        Shown::No(nw) => {
+            let _ = writeln!(err, "{PREFIX}{}", nw.why(lang));
+            match nw {
+                NoWindow::ExeMissing => EXIT_NOT_FOUND,
+                NoWindow::Unsupported => 0,
+                NoWindow::Failed(_) => 1,
+            }
+        }
+    }
+}
+
+fn close(args: &[String], p: &dyn Platform, lang: Lang, err: &mut dyn Write) -> i32 {
+    let id = match args {
+        [flag, id] if flag == "--id" => id.clone(),
+        [arg] if arg.starts_with("--id=") => arg["--id=".len()..].to_owned(),
+        _ => return usage_error(lang, err, "close takes --id <id>"),
+    };
+    if !request::valid_id(&id) {
+        return usage_error(lang, err, &format!("not an id: {id}"));
+    }
+    p.close(&id);
+    if let Some(note) = recall(p, &id) {
+        if note.id != id && !note.nothing_to_close {
+            p.close(&note.id);
+        }
+        note_ended(p, &id, &note);
+    }
+    0
+}
+
+fn run(
+    args: &[String],
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let _ = out;
+    let o = match parse_opts(args, true) {
+        Ok(o) => o,
+        Err(e) => return usage_error(lang, err, &e),
+    };
+    if o.rest.is_empty() {
+        return usage_error(lang, err, "run needs a command");
+    }
+    let argv = o.rest.clone();
+    let rules = load_rules(p);
+    let named = match rule_named(&rules, &o.rule) {
+        Ok(r) => r,
+        Err(e) => return usage_error(lang, err, &e),
+    };
+    let invs = shell::argv_invocations(&argv);
+    let hits = rules::find(&rules.rules, &invs, p.os());
+    let rule = named.or_else(|| rules::primary(&hits).map(|h| h.rule));
+    let a = asking(rule, &o);
+    if a.wait && a.display == Display::Toast {
+        return usage_error(
+            lang,
+            err,
+            "a toast cannot wait (the rule shows a toast; leave out --wait or --rule)",
+        );
+    }
+    let mut shown_words = vec![argv[0].clone()];
+    shown_words.extend(mask::mask_args(Some(&argv[0]), &argv[1..]));
+    let command = text::join_args(&shown_words);
+    let epoch = p.epoch();
+    let this = p.this();
+    let req = request_of(
+        p,
+        log::new_id(&time::at(epoch)),
+        Trigger::Run,
+        epoch,
+        a,
+        o.timeout.unwrap_or(request::WAIT_SECONDS),
+        reason::given(o.reason.as_deref(), p.env(reason::ENV_REASON).as_deref()),
+        caller_of(p, None, None, None),
+        place_of(p, None),
+        &command,
+    );
+    let to_close = if req.wait {
+        let asked = p.ask(&req, this.as_ref());
+        record_asked(p, &req, &command, &asked);
+        match asked {
+            Asked::Continue => true,
+            Asked::Stop | Asked::Timeout => {
+                let _ = writeln!(
+                    err,
+                    "{PREFIX}{}",
+                    match (asked == Asked::Stop, lang) {
+                        (true, Lang::En) => "stopped in the window; the command did not run",
+                        (true, Lang::Ja) =>
+                            "ウィンドウで「やめる」が選ばれたので、コマンドを動かしませんでした",
+                        (false, Lang::En) => "no answer in time; the command did not run",
+                        (false, Lang::Ja) =>
+                            "時間内に答えが無かったので、コマンドを動かしませんでした",
+                    }
+                );
+                return EXIT_STOP;
+            }
+            Asked::No(nw) => {
+                let _ = writeln!(err, "{PREFIX}{}", nw.why(lang));
+                return match nw {
+                    NoWindow::ExeMissing => EXIT_NOT_FOUND,
+                    NoWindow::Unsupported => EXIT_STOP,
+                    NoWindow::Failed(_) => 1,
+                };
+            }
+        }
+    } else {
+        let shown = p.show(&req, this.as_ref());
+        record_shown(p, &req, &command, &shown);
+        shown == Shown::Window
+    };
+    let ran = p.run(&argv);
+    if to_close {
+        p.close(&req.id);
+    }
+    let exit = match &ran {
+        Ran::Exit(c) => *c,
+        Ran::NotFound => EXIT_NOT_FOUND,
+        Ran::Failed(_) => 126,
+    };
+    let now = time::at(p.epoch());
+    append(
+        p,
+        &log::line(&End::of(
+            &req.id,
+            &now,
+            req.epoch,
+            Ended::Closed,
+            Some(exit),
+        )),
+    );
+    match ran {
+        Ran::Exit(_) => {}
+        Ran::NotFound => {
+            let _ = writeln!(err, "{PREFIX}command not found: {}", argv[0]);
+        }
+        Ran::Failed(e) => {
+            let _ = writeln!(err, "{PREFIX}cannot run {}: {e}", argv[0]);
+        }
+    }
+    exit
+}
+
+fn hook_cmd(
+    args: &[String],
+    p: &dyn Platform,
+    lang: Lang,
+    stdin: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let agent = match args {
+        [word] => HookAgent::named(word),
+        _ => None,
+    };
+    let Some(agent) = agent else {
+        // never 2: an agent reads exit code 2 as "block the call"
+        let _ = err.write_all(messages::hook_usage(lang).as_bytes());
+        return 1;
+    };
+    let mut input = String::new();
+    let mut limited = stdin.take(hook::INPUT_MAX + 1);
+    if limited.read_to_string(&mut input).is_err() || input.len() as u64 > hook::INPUT_MAX {
+        input.clear();
+    }
+    let answer = match hook::parse(agent, &input, p.os() == Os::Windows) {
+        None => hook::pass(agent),
+        Some(call) => match call.event {
+            Event::Post => {
+                after(p, &call);
+                hook::pass(agent)
+            }
+            Event::Pre => before(p, lang, &call, err),
+        },
+    };
+    if let Some(a) = answer {
+        let _ = writeln!(out, "{a}");
+        let _ = out.flush();
+    }
+    0
+}
+
+/// The words of an invocation as the hook's messages show it: the program and up to two words after it.
+fn seen(inv: &Invocation) -> String {
+    let mut words = vec![program_name(&inv.program)];
+    words.extend(
+        inv.args
+            .iter()
+            .take(2)
+            .take_while(|w| w.literal && !w.value.is_empty())
+            .map(|w| crate::invisible::line(&w.value)),
+    );
+    words.join(" ")
+}
+
+/// The request of a call of the hook, for `rule`.
+fn hook_request(
+    p: &dyn Platform,
+    call: &hook::Call,
+    rule: &Rule,
+    reason: (Option<String>, Option<ReasonSource>),
+    agent_proc: Option<&Proc>,
+    command: &str,
+) -> Request {
+    let a = Asking {
+        rule: Some(rule.name.clone()),
+        kind: rule.kind,
+        ask: rule.ask.clone(),
+        where_: rule.where_text(),
+        wait: rule.wait,
+        display: rule.display,
+    };
+    let caller = Caller {
+        agent: call.agent.agent(),
+        pid: agent_proc.map(|a| a.pid),
+        session: call.session.clone(),
+        terminal: p.env("HC_TERMINAL_ID").filter(|t| !t.is_empty()),
+    };
+    request_of(
+        p,
+        hook::window_id(call),
+        Trigger::Hook,
+        p.epoch(),
+        a,
+        request::WAIT_SECONDS,
+        reason,
+        caller,
+        place_of(p, call.cwd.as_deref()),
+        command,
+    )
+}
+
+/// A command that the lexer cannot follow (an unbalanced quote or bracket, or a form it does not know): denied when
+/// one of its words names the program of a rule that waits (the hook cannot tell whether it runs it), else let through.
+fn unreadable(p: &dyn Platform, lang: Lang, call: &hook::Call, rules: &[Rule]) -> Option<String> {
+    let os = p.os();
+    let words = call
+        .command
+        .split(|c: char| c.is_whitespace() || ";|&(){}<>'\"`$=,".contains(c))
+        .filter(|w| !w.is_empty());
+    for w in words {
+        let name = program_name(w);
+        let file = shell::file_name(w);
+        let named = |r: &&Rule| {
+            r.wait
+                && r.matches.iter().any(|m| {
+                    m.platform.is_none_or(|x| x == os)
+                        && m.program.iter().any(|x| {
+                            if x.ends_with(".exe") {
+                                *x == file
+                            } else {
+                                *x == name
+                            }
+                        })
+                })
+        };
+        if let Some(rule) = rules.iter().find(named) {
+            let command = mask::mask_line(&call.command);
+            let req = hook_request(p, call, rule, (None, None), None, &command);
+            append(
+                p,
+                &log::line(&Start::of(
+                    &req,
+                    &command,
+                    Started::Denied,
+                    Some("unreadable"),
+                )),
+            );
+            return Some(hook::deny(
+                call.agent,
+                &messages::unreadable(lang, &rule.name, &name),
+            ));
+        }
+    }
+    hook::pass(call.agent)
+}
+
+/// The hook before a command.
+fn before(p: &dyn Platform, lang: Lang, call: &hook::Call, err: &mut dyn Write) -> Option<String> {
+    let agent = call.agent;
+    if call.command.trim().is_empty() {
+        return hook::pass(agent);
+    }
+    let rules = load_rules(p);
+    if !rules.errors.is_empty() {
+        let _ = writeln!(err, "{}", messages::rules_errors(lang, rules.errors.len()));
+    }
+    let Some(invs) = shell::invocations(call.dialect, &call.command) else {
+        return unreadable(p, lang, call, &rules.rules);
+    };
+    let hits = rules::find(&rules.rules, &invs, p.os());
+    let Some(hit) = rules::primary(&hits) else {
+        return hook::pass(agent);
+    };
+    let rule = hit.rule;
+    let reason = match reason::from_command(call.dialect, &call.command, &invs, hit.at) {
+        Some(r) => (Some(r), Some(ReasonSource::Command)),
+        None => match call
+            .description
+            .as_ref()
+            .and_then(|(d, s)| text::reason(d).map(|r| (r, *s)))
+        {
+            Some((r, s)) => (Some(r), Some(s)),
+            None => (None, None),
+        },
+    };
+    let missing = reason.0.is_none();
+    let epoch = p.epoch();
+    let agent_proc = p.ancestor(agent.agent().process_names(), true);
+    let command = mask::mask_line(&call.command);
+    let req = hook_request(p, call, rule, reason, agent_proc.as_ref(), &command);
+    if let Some(first) = take_over(p, call, epoch) {
+        append(
+            p,
+            &log::line(&Start::of(&req, &command, Started::Retry, Some(&first))),
+        );
+        return hook::pass(agent);
+    }
+    // one rule that needs a reason is enough (the window shows the rule that waits)
+    if let Some(needing) = rules::needs_reason(&hits).filter(|_| missing) {
+        append(
+            p,
+            &log::line(&Start::of(
+                &req,
+                &command,
+                Started::Denied,
+                Some("no-reason"),
+            )),
+        );
+        let ask = text::normalize(needing.rule.ask.get(lang));
+        return Some(hook::deny(
+            agent,
+            &messages::no_reason(
+                lang,
+                call.dialect,
+                &needing.rule.name,
+                &ask,
+                &seen(&invs[needing.at]),
+            ),
+        ));
+    }
+    if req.wait {
+        let asked = p.ask(&req, agent_proc.as_ref());
+        record_asked(p, &req, &command, &asked);
+        return match asked {
+            Asked::Continue => {
+                let continued = call.session.clone().map(|session| Continued {
+                    epoch: p.epoch(),
+                    agent: agent.name().to_owned(),
+                    session,
+                    command: retry::digest(&call.command),
+                });
+                let note = Note {
+                    continued,
+                    ..Note::new(&req.id, epoch, false)
+                };
+                remember(p, &req.id, &note);
+                hook::pass(agent)
+            }
+            Asked::Stop => Some(hook::deny(agent, &messages::stopped(lang, &rule.name))),
+            Asked::Timeout => Some(hook::deny(
+                agent,
+                &messages::timed_out(lang, &rule.name, req.timeout),
+            )),
+            Asked::No(nw) => Some(hook::deny(
+                agent,
+                &messages::no_window(lang, &rule.name, &nw.why(lang)),
+            )),
+        };
+    }
+    let shown = p.show(&req, agent_proc.as_ref());
+    record_shown(p, &req, &command, &shown);
+    remember(
+        p,
+        &req.id,
+        &Note::new(&req.id, epoch, shown != Shown::Window),
+    );
+    hook::pass(agent)
+}
+
+/// The hook after a command: closes the call's window (or the window it took over) and writes its end.
+fn after(p: &dyn Platform, call: &hook::Call) {
+    let id = hook::window_id(call);
+    if let Some(note) = recall(p, &id) {
+        if !note.nothing_to_close {
+            p.close(&note.id);
+        }
+        note_ended(p, &id, &note);
+    }
+}
+
+fn rules_cmd(
+    args: &[String],
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    if !args.is_empty() {
+        return usage_error(lang, err, "rules takes no arguments");
+    }
+    let r = load_rules(p);
+    let path = r
+        .path
+        .as_deref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "-".to_owned());
+    let state = match (r.found, lang) {
+        (true, Lang::En) => "",
+        (true, Lang::Ja) => "",
+        (false, Lang::En) => " (not found: the default rules only)",
+        (false, Lang::Ja) => " (ありません: 既定の規則だけ)",
+    };
+    let _ = writeln!(
+        out,
+        "{}{path}{state}",
+        match lang {
+            Lang::En => "Rules file: ",
+            Lang::Ja => "規則のファイル: ",
+        }
+    );
+    let header = match lang {
+        Lang::En => ["NAME", "FROM", "KIND", "WAIT", "REASON", "DISPLAY", "MATCH"],
+        Lang::Ja => [
+            "名前",
+            "出どころ",
+            "種類",
+            "待つ",
+            "理由",
+            "出し方",
+            "当てる形",
+        ],
+    };
+    let widths = [22, 9, 9, 5, 9, 8];
+    let cell = |s: &str, w: usize| {
+        let n = s.chars().count();
+        format!("{s}{} ", " ".repeat(w.saturating_sub(n)))
+    };
+    let mut head = String::new();
+    for (h, w) in header.iter().zip(widths) {
+        head.push_str(&cell(h, w));
+    }
+    head.push_str(header[6]);
+    let _ = writeln!(out, "{head}");
+    for rule in &r.rules {
+        let from = match (rule.source, lang) {
+            (rules::Source::Default, Lang::En) => "default",
+            (rules::Source::Default, Lang::Ja) => "既定",
+            (rules::Source::File, Lang::En) => "file",
+            (rules::Source::File, Lang::Ja) => "ファイル",
+            (rules::Source::Replaced, Lang::En) => "replaced",
+            (rules::Source::Replaced, Lang::Ja) => "置き換え",
+        };
+        let yes_no = |b: bool| match (b, lang) {
+            (true, Lang::En) => "yes",
+            (false, Lang::En) => "no",
+            (true, Lang::Ja) => "はい",
+            (false, Lang::Ja) => "いいえ",
+        };
+        let reason = match (rule.require_reason, lang) {
+            (true, Lang::En) => "needed",
+            (false, Lang::En) => "optional",
+            (true, Lang::Ja) => "要る",
+            (false, Lang::Ja) => "なくてよい",
+        };
+        let display = match rule.display {
+            Display::Window => "window",
+            Display::Toast => "toast",
+        };
+        let matches = rule
+            .matches
+            .iter()
+            .map(rules::Match::summary)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let mut row = String::new();
+        for (v, w) in [
+            rule.name.as_str(),
+            from,
+            rule.kind.name(),
+            yes_no(rule.wait),
+            reason,
+            display,
+        ]
+        .iter()
+        .zip(widths)
+        {
+            row.push_str(&cell(v, w));
+        }
+        row.push_str(&matches);
+        let _ = writeln!(out, "{row}");
+    }
+    if !r.disabled.is_empty() {
+        let _ = writeln!(
+            out,
+            "{}{}",
+            match lang {
+                Lang::En => "Turned off: ",
+                Lang::Ja => "外した既定の規則: ",
+            },
+            r.disabled.join(", ")
+        );
+    }
+    if r.errors.is_empty() {
+        return 0;
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        match lang {
+            Lang::En => "Errors (what they touch is left out):",
+            Lang::Ja => "誤り (触れる所は使いません):",
+        }
+    );
+    for e in &r.errors {
+        let _ = writeln!(out, "  {e}");
+    }
+    EXIT_USAGE
+}
+
+/// A path for tests and tools: where the hook keeps the note of an open window.
+pub fn open_note(state: &Path, id: &str) -> PathBuf {
+    state.join("open").join(format!("{id}.json"))
+}
+
+#[cfg(test)]
+mod tests;

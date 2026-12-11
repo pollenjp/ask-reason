@@ -1,0 +1,101 @@
+name: Release
+
+# Builds the release assets when a v* tag is pushed and attaches them to a draft release, whose notes start with the
+# version's section of CHANGELOG.md. The maintainer reviews the draft and publishes it. Adapted from op-reason's
+# release.yml.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Target
+        run: rustup target add "${{ matrix.target }}"
+      - name: Build (static, musl)
+        run: cargo build --locked --release --target "${{ matrix.target }}" --package ask-reason
+      - name: Assets
+        run: |
+          mkdir dist
+          name="ask-reason-${{ matrix.arch }}-linux"
+          cp "target/${{ matrix.target }}/release/ask-reason" "dist/${name}"
+          "dist/${name}" --version
+          (cd dist && sha256sum "${name}" >"${name}.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # ask-reason-windows.zip: ask-reason.exe (crates/ask-reason-win, a Cargo workspace of its own; not signed) with
+  # SKILL.md, the READMEs, CHANGELOG.md and the licenses.
+  windows:
+    name: Windows zip
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: crates/ask-reason-win
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (crates/ask-reason-win/rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Build (the C runtime linked statically, see crates/ask-reason-win/.cargo/config.toml)
+        run: cargo build --locked --release -p ask-reason-win
+      # windows-exe.yml runs the same script on every pull request
+      - name: Assets
+        shell: pwsh
+        run: ../../.github/scripts/windows-dist.ps1 -Exe target/release/ask-reason.exe -Out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-dist
+          path: crates/ask-reason-win/dist/*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # Before the download: the checkout would remove what is in its folder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      # The version's section of CHANGELOG.md, then what the assets are. Fails, and makes no draft, unless the tag
+      # names the version of Cargo.toml and crates/ask-reason-win, and CHANGELOG.md has its section. ci.yml runs the
+      # same script on every pull request.
+      - name: Release notes
+        run: |
+          bash .github/scripts/release-notes.sh "${GITHUB_REF_NAME}" >"${RUNNER_TEMP}/notes.md"
+          cat "${RUNNER_TEMP}/notes.md"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "${GITHUB_REF_NAME}" dist/* --repo "${GITHUB_REPOSITORY}" --draft --verify-tag \
+            --title "${GITHUB_REF_NAME}" --notes-file "${RUNNER_TEMP}/notes.md"
