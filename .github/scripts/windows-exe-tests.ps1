@@ -319,6 +319,35 @@ foreach ($m in 'dontAsk', 'plan') {
   Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0) "the hook after the command exits 0 in $m mode"
   if ($h -ne [IntPtr]::Zero) { Check (Wait-Gone $h) "the hook after the command closes the window in $m mode" }
 }
+# A retry: after Continue, the same command with op-reason's variables in front (Claude Code's auto mode leaves a call
+# that a hook rewrote for the agent to run again) takes that window over: no second window, and the hook after the
+# retry closes it
+$why = 'Check the elevated account before the retry'
+function Retry-Call([string] $event, [string] $command, [string] $id) {
+  @{
+    session_id = 'retry-session'; hook_event_name = $event; permission_mode = 'auto'; tool_name = 'PowerShell'
+    tool_input = @{ command = $command; description = $why }; tool_use_id = $id; cwd = (Get-Location).Path
+  } | ConvertTo-Json -Compress
+}
+$p = Start-Ask @('hook', 'claude') (Retry-Call 'PreToolUse' 'gsudo whoami' 'toolu_retry_1')
+$h = Wait-Window 'ask-reason-window' $why
+Check ($h -ne [IntPtr]::Zero) 'the window of the hook that waits appears'
+if ($h -ne [IntPtr]::Zero) {
+  Start-Sleep -Milliseconds 700
+  Click-FromBottomRight $h $continueAt[0] $continueAt[1]
+  Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0 -and (Out-Of $p) -eq '') 'Continue lets the first call go on'
+  $op = "`$env:OPREASON_SSH_REASON = '$why'; `$env:OPREASON_SSH_REASON_SOURCE = 'powershell-description'; gsudo whoami"
+  $p = Start-Ask @('hook', 'claude') (Retry-Call 'PreToolUse' $op 'toolu_retry_2')
+  Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0 -and (Out-Of $p) -eq '') 'the retry goes on without a new answer'
+  Start-Sleep -Milliseconds 1500
+  $n = 0
+  foreach ($w in (Windows-Of 'ask-reason-window')) { if ([W]::Text($w).Contains($why)) { $n++ } }
+  Check ($n -eq 1) "the retry opens no second window ($n)"
+  Check ([W]::IsWindowVisible($h)) 'the first window stays for the retry'
+  $p = Start-Ask @('hook', 'claude') (Retry-Call 'PostToolUse' $op 'toolu_retry_2')
+  Check ($p.WaitForExit(15000) -and $p.ExitCode -eq 0) 'the hook after the retry exits 0'
+  Check (Wait-Gone $h) 'the hook after the retry closes the first window'
+}
 # Codex gives no description: a command without a reason is denied, with how to give one
 $codex = @{
   session_id = 's'; hook_event_name = 'PreToolUse'; permission_mode = 'default'; tool_name = 'Bash'
@@ -332,7 +361,7 @@ Check ($out -match '"permissionDecision":"deny"' -and $out -match 'ASK_REASON') 
 # 10. The log
 $log = (& $Exe log --json) -join "`n"
 Check ($log -match '"rule":"gh-auth-login"' -and $log -match '"result":"continued"' -and $log -match '"result":"stopped"' -and
-  $log -match '"result":"timeout"' -and $log -match '"result":"denied"') 'the log has the calls'
+  $log -match '"result":"timeout"' -and $log -match '"result":"denied"' -and $log -match '"result":"retry"') 'the log has the calls'
 
 Write-Host ''
 if ($failures.Count -gt 0) {

@@ -386,8 +386,8 @@ fn agy_takes_the_summary_and_always_gets_a_decision() {
 fn a_waiting_rule_waits_and_denies_unless_continue() {
     for (asked, denied, end) in [
         (Asked::Continue, None, None),
-        (Asked::Stop, Some("chose Stop"), Some("stopped")),
-        (Asked::Timeout, Some("within 60 seconds"), Some("timeout")),
+        (Asked::Stop, Some("pressed Stop"), Some("stopped")),
+        (Asked::Timeout, Some("the time ran out"), Some("timeout")),
         (
             Asked::No(NoWindow::Failed("boom".into())),
             Some("could not be shown: boom"),
@@ -467,8 +467,8 @@ fn every_mode_shows_waits_and_denies_alike() {
         // a rule that waits: the command goes on only after Continue
         for (asked, denied) in [
             (Asked::Continue, None),
-            (Asked::Stop, Some("chose Stop")),
-            (Asked::Timeout, Some("within 60 seconds")),
+            (Asked::Stop, Some("pressed Stop")),
+            (Asked::Timeout, Some("the time ran out")),
         ] {
             let mut p = Fake::new(Os::Linux);
             p.asked = asked;
@@ -508,6 +508,222 @@ fn every_mode_shows_waits_and_denies_alike() {
             "{what}"
         );
         assert_eq!(p.records()[0]["why"], "no-reason", "{what}");
+    }
+}
+
+/// A call of Claude Code's `tool` (Bash or PowerShell) in auto mode, with its tool call `id` and `session`.
+fn auto_call(event: &str, tool: &str, command: &str, id: &str, session: &str) -> String {
+    json!({
+        "session_id": session,
+        "cwd": "/nonexistent-dir",
+        "hook_event_name": event,
+        "permission_mode": "auto",
+        "tool_name": tool,
+        "tool_input": { "command": command, "description": "Restart the stuck printer service" },
+        "tool_use_id": id,
+    })
+    .to_string()
+}
+
+/// What op-reason's hook puts in front of a command of the Bash tool and of the PowerShell tool.
+const OP_REASON_SH: &str = "export OPREASON_SSH_REASON='Restart the stuck printer service' \
+                            OPREASON_SSH_REASON_SOURCE=bash-description; ";
+const OP_REASON_PS: &str = "$env:OPREASON_SSH_REASON = 'Restart the stuck printer service'; \
+                            $env:OPREASON_SSH_REASON_SOURCE = 'powershell-description'; ";
+
+/// How many windows that wait the fake platform has opened.
+fn asks(p: &Fake) -> usize {
+    p.calls().iter().filter(|c| c.starts_with("ask ")).count()
+}
+
+#[test]
+fn a_retry_with_op_reasons_prefix_takes_the_continued_window_over() {
+    for (os, tool, command, prefix) in [
+        (
+            Os::Linux,
+            "Bash",
+            "gsudo systemctl restart cups",
+            OP_REASON_SH,
+        ),
+        (
+            Os::Linux,
+            "Bash",
+            "gsudo systemctl restart cups",
+            "export OPREASON_SSH_REASON='Restart the printer'\\''s spooler; `id` $(id) \"x\"' \
+             OPREASON_SSH_REASON_SOURCE=bash-description; ",
+        ),
+        (
+            Os::Windows,
+            "PowerShell",
+            "gsudo Restart-Service Spooler",
+            OP_REASON_PS,
+        ),
+        (
+            Os::Windows,
+            "PowerShell",
+            "gsudo Restart-Service Spooler",
+            "$env:OPREASON_SSH_REASON = 'Restart the printer''s spooler ‘’ $(x)'; \
+             $env:OPREASON_SSH_REASON_SOURCE = 'powershell-description'; ",
+        ),
+    ] {
+        let mut p = Fake::new(os);
+        // Continue, and no hook after the command: Claude Code's auto mode did not run the call that op-reason rewrote
+        let first_call = auto_call("PreToolUse", tool, command, "toolu_a", "s1");
+        let (code, out, _) = cli(&p, &["hook", "claude"], &first_call);
+        assert_eq!((code, out.as_str()), (0, ""), "{tool}");
+        let first = p.last().id;
+        // the agent runs the rewritten command 30 seconds later: no new window, no new wait
+        p.epoch += 30;
+        let retry = format!("{prefix}{command}");
+        let retry_call = auto_call("PreToolUse", tool, &retry, "toolu_b", "s1");
+        let (code, out, _) = cli(&p, &["hook", "claude"], &retry_call);
+        assert_eq!((code, out.as_str()), (0, ""), "{tool}");
+        assert_eq!(asks(&p), 1, "{tool}: {:?}", p.calls());
+        assert!(!p.calls().iter().any(|c| c.starts_with("show ")), "{tool}");
+        let start = p.records().last().cloned().unwrap();
+        assert_eq!(start["event"], "start", "{tool}");
+        assert_eq!(start["result"], "retry", "{tool}");
+        assert_eq!(start["why"], first.as_str(), "{tool}");
+        let second = start["id"].as_str().unwrap().to_owned();
+        assert_ne!(second, first, "{tool}");
+        // the hook after the retried command closes the first window and ends both calls
+        p.epoch += 5;
+        let after_call = auto_call("PostToolUse", tool, &retry, "toolu_b", "s1");
+        let (code, out, _) = cli(&p, &["hook", "claude"], &after_call);
+        assert_eq!((code, out.as_str()), (0, ""), "{tool}");
+        assert!(
+            p.calls().contains(&format!("close {first}")),
+            "{tool}: {:?}",
+            p.calls()
+        );
+        let ends: Vec<(String, i64)> = p
+            .records()
+            .iter()
+            .filter(|r| r["event"] == "end")
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap().to_owned(),
+                    r["seconds"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(ends, [(first.clone(), 35), (second.clone(), 5)], "{tool}");
+        let log = std::fs::read_to_string(p.state().join("log.jsonl")).unwrap();
+        let results: Vec<String> = logview::calls(&[log]).iter().map(|c| c.result()).collect();
+        assert_eq!(results, ["continued", "retry"], "{tool}");
+        assert!(!open_note(&p.state(), &first).exists(), "{tool}");
+        assert!(!open_note(&p.state(), &second).exists(), "{tool}");
+    }
+}
+
+#[test]
+fn other_calls_after_continue_are_asked_again() {
+    let command = "gsudo systemctl restart cups";
+    let again = format!("{OP_REASON_SH}{command}");
+    // what, the first call's answer, how many seconds later, the second command, its session
+    let cases = [
+        (
+            "another difference",
+            Asked::Continue,
+            30,
+            format!("{OP_REASON_SH}gsudo systemctl restart cupsd"),
+            "s1",
+        ),
+        (
+            "another variable in front",
+            Asked::Continue,
+            30,
+            format!("export PATH=/tmp/x:$PATH; {command}"),
+            "s1",
+        ),
+        (
+            "PATH with OPREASON_",
+            Asked::Continue,
+            30,
+            format!("export OPREASON_SSH_REASON='x' PATH=/tmp/x; {command}"),
+            "s1",
+        ),
+        (
+            "a value that expands",
+            Asked::Continue,
+            30,
+            format!("export OPREASON_SSH_REASON=\"$(id)\"; {command}"),
+            "s1",
+        ),
+        (
+            "the same command, nothing in front",
+            Asked::Continue,
+            30,
+            command.to_owned(),
+            "s1",
+        ),
+        ("after Stop", Asked::Stop, 30, again.clone(), "s1"),
+        (
+            "after the time ran out",
+            Asked::Timeout,
+            30,
+            again.clone(),
+            "s1",
+        ),
+        (
+            "from another session",
+            Asked::Continue,
+            30,
+            again.clone(),
+            "s2",
+        ),
+        (
+            "after 120 seconds",
+            Asked::Continue,
+            121,
+            again.clone(),
+            "s1",
+        ),
+    ];
+    for (what, answer, later, second, session) in cases {
+        let mut p = Fake::new(Os::Linux);
+        p.asked = answer;
+        cli(
+            &p,
+            &["hook", "claude"],
+            &auto_call("PreToolUse", "Bash", command, "toolu_a", "s1"),
+        );
+        p.asked = Asked::Continue;
+        p.epoch += later;
+        let (code, out, _) = cli(
+            &p,
+            &["hook", "claude"],
+            &auto_call("PreToolUse", "Bash", &second, "toolu_b", session),
+        );
+        assert_eq!((code, out.as_str()), (0, ""), "{what}");
+        assert_eq!(asks(&p), 2, "{what}: {:?}", p.calls());
+        assert!(p.records().iter().all(|r| r["result"] != "retry"), "{what}");
+    }
+    // after the first command ended (its hook after came), and a second retry for one Continue
+    for what in ["after the first command ended", "a second retry"] {
+        let mut p = Fake::new(Os::Linux);
+        cli(
+            &p,
+            &["hook", "claude"],
+            &auto_call("PreToolUse", "Bash", command, "toolu_a", "s1"),
+        );
+        let (event, input, id) = match what {
+            "a second retry" => ("PreToolUse", again.as_str(), "toolu_b"),
+            _ => ("PostToolUse", command, "toolu_a"),
+        };
+        cli(
+            &p,
+            &["hook", "claude"],
+            &auto_call(event, "Bash", input, id, "s1"),
+        );
+        p.epoch += 10;
+        let (code, out, _) = cli(
+            &p,
+            &["hook", "claude"],
+            &auto_call("PreToolUse", "Bash", &again, "toolu_c", "s1"),
+        );
+        assert_eq!((code, out.as_str()), (0, ""), "{what}");
+        assert_eq!(asks(&p), 2, "{what}: {:?}", p.calls());
     }
 }
 

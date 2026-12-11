@@ -34,9 +34,9 @@ From top to bottom:
 - **The red line**: "Deny any confirmation screen that comes without this window."
 
 A rule that waits (administrator rights, by default) adds **Continue** and **Stop** and the seconds left to answer
-(60 by default; no answer is Stop). The command starts only after Continue. Only a click answers: the window never
-takes the focus, has no default button, and ignores a click in its first 400 ms, so a key typed elsewhere or a click
-meant for something else does not answer it.
+(60 by default; without an answer the command does not run). The command starts only after Continue. Only a click
+answers: the window never takes the focus, has no default button, and ignores a click in its first 400 ms, so a key
+typed elsewhere or a click meant for something else does not answer it.
 
 A window that does not wait has only its close button. It closes when the command ends, when the agent's process
 ends, after 10 minutes, or when you close it. Windows of agents that run at the same time do not cover each other: a
@@ -194,6 +194,12 @@ What the hook does with a call:
 - The hook works the same in every permission mode (in Claude Code: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`,
   `bypassPermissions`): a command that you allowed ahead also gets its window, and waits for Continue when its rule
   waits.
+- After you chose Continue, a call that runs the same command again with only `OPREASON_` variables set in front of it
+  is not asked again: it takes over the first window, which closes when the retried command ends. op-reason's hook puts
+  `export OPREASON_SSH_REASON='…' …; ` (PowerShell: `$env:OPREASON_SSH_REASON = '…'; …`) in front of commands, and
+  Claude Code's auto mode does not run a call that a hook rewrote, so the agent runs it again. This holds once per
+  Continue, in the same session, within 120 seconds. A call with any other difference, and a retry after Stop or no
+  answer, is asked as usual.
 - The hook sees the commands it can read in the text, also through `env`, `sudo`, `gsudo`, `timeout`,
   `nix develop --command`, `bash -c '…'`, `eval`, `cmd /c …`, `pwsh -Command '…'`, `Start-Process` and
   `Invoke-Expression`. Words in quotes, here-documents and comments are not commands, and what a script runs is not
@@ -316,11 +322,11 @@ window could open). Options:
 
 ## The log
 
-`%LOCALAPPDATA%\ask-reason\log.jsonl` on Windows, `${XDG_STATE_HOME:-~/.local/state}/ask-reason/log.jsonl` on Linux
-and WSL (renamed to `log.1.jsonl` at 1 MiB). Each call has a `start` (the window opened, or the hook denied the
-command, or no window could open), an `answer` after Continue, and an `end` (the command ended, Stop, or no answer),
-with the time, the agent, its process and session, the directory, repository and branch, the rule, the reason and
-where it came from, and the command with its secrets masked.
+`%LOCALAPPDATA%\ask-reason\log.jsonl` on Windows, `${XDG_STATE_HOME:-~/.local/state}/ask-reason/log.jsonl` on Linux and
+WSL (renamed to `log.1.jsonl` at 1 MiB). Each call has a `start` (the window opened, the hook denied the command, no
+window could open, or `retry`: it took over the window of the call it retries, whose id is in `why`), an `answer` after
+Continue, and an `end` (the command ended, Stop, or no answer), with the time, the agent, its process and session, the
+directory, repository and branch, the rule, the reason and where it came from, and the command with its secrets masked.
 
 ```sh
 ask-reason log              # the last day

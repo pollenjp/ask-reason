@@ -28,8 +28,9 @@ impl Call {
         self.start["epoch"].as_i64().unwrap_or(0)
     }
 
-    /// What became of the call: `closed`, `continued`, `stopped`, `timeout`, `denied`, `no-window`, or `open` (no end
-    /// yet: the command runs, or the call was cut off).
+    /// What became of the call: `closed`, `continued`, `retry` (a retry of a continued command, which took over that
+    /// window), `stopped`, `timeout`, `denied`, `no-window`, or `open` (no end yet: the command runs, or the call was cut
+    /// off).
     pub fn result(&self) -> String {
         let end = self.end.as_ref().and_then(|e| e["result"].as_str());
         let continued = self
@@ -38,6 +39,7 @@ impl Call {
             .is_some_and(|a| a["result"] == "continued");
         match end {
             Some("closed") if continued => "continued".to_owned(),
+            Some("closed") if self.start["result"] == "retry" => "retry".to_owned(),
             Some(r) => r.to_owned(),
             None => match self.start["result"].as_str() {
                 Some("denied") => "denied".to_owned(),
@@ -170,6 +172,8 @@ fn result_label(result: &str, lang: Lang) -> &str {
         ("closed", Lang::Ja) => "閉じた",
         ("continued", Lang::En) => "continued",
         ("continued", Lang::Ja) => "続けた",
+        ("retry", Lang::En) => "retry (not asked)",
+        ("retry", Lang::Ja) => "打ち直し (聞き直さず)",
         ("stopped", Lang::En) => "stopped",
         ("stopped", Lang::Ja) => "やめた",
         ("timeout", Lang::En) => "timed out",

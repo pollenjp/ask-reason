@@ -1,6 +1,7 @@
 //! The log: JSON Lines in the state directory (`log.jsonl`, renamed to `log.1.jsonl` at 1 MiB). A call writes `start`
-//! when its window opens (or when the hook denies it, or no window can open), `answer` when the person chose Continue,
-//! and `end` when it is over (the command ended, or the person chose Stop, or nobody answered).
+//! when its window opens (or when the hook denies it, or no window can open, or it takes over the window of the call it
+//! retries), `answer` when the person chose Continue, and `end` when it is over (the command ended, or the person chose
+//! Stop, or nobody answered).
 //!
 //! Appending, the lock and the ids are adapted from op-reason (crates/op-reason-core/src/log.rs).
 
@@ -34,6 +35,9 @@ pub enum Started {
     NoWindow,
     /// The hook denied the command: it gave no reason.
     Denied,
+    /// The hook took over the window of a call that the person continued, for a retry of its command with only
+    /// `OPREASON_` variables set in front (`why`: that call's id).
+    Retry,
 }
 
 /// How a call ended.
@@ -74,7 +78,7 @@ pub struct Start {
     pub ask: Both,
     pub command: String,
     pub result: Started,
-    /// Why no window opened, or why the hook denied the command.
+    /// Why no window opened, or why the hook denied the command, or the call whose window a retry took over.
     pub why: Option<String>,
 }
 

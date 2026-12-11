@@ -220,8 +220,8 @@ pub fn window(req: &Request, lang: Lang, answered: bool) -> View {
             Lang::Ja => ["続ける".to_owned(), "やめる".to_owned()],
         }),
         countdown: waiting.then(|| match lang {
-            Lang::En => "{0} s left · no answer means Stop".to_owned(),
-            Lang::Ja => "あと {0} 秒 · 答えが無ければ「やめる」".to_owned(),
+            Lang::En => "{0} s left · no answer: it will not run".to_owned(),
+            Lang::Ja => "あと {0} 秒 · 答えが無ければ動きません".to_owned(),
         }),
         status: (req.wait && answered).then(|| match lang {
             Lang::En => "Continued. This window closes when the command ends.".to_owned(),
@@ -340,7 +340,14 @@ mod tests {
             ]
         );
         assert_eq!(v.buttons, Some(["Continue".to_owned(), "Stop".to_owned()]));
-        assert!(v.countdown.unwrap().contains("{0}"));
+        // no answer is not Stop: the command does not run
+        let countdown = v.countdown.unwrap();
+        assert!(
+            countdown.contains("{0}") && !countdown.contains("Stop"),
+            "{countdown}"
+        );
+        let ja = window(&req(), Lang::Ja, false).countdown.unwrap();
+        assert!(ja.contains("{0}") && !ja.contains("やめる"), "{ja}");
         assert_eq!(v.status, None);
         assert_eq!(v.command_note, None);
         assert_eq!(

@@ -46,8 +46,10 @@ $env:ASK_REASON = 'restart the print spooler that hangs the build'; gsudo Restar
 ## When the hook denies a command
 
 - **No reason**: the command matched a rule that needs one. Run it again with `ASK_REASON` (above).
-- **The person chose Stop**, or **nobody answered in time** (60 seconds by default): do not run the command again,
-  not even reworded or wrapped. Ask the person what to do.
+- **The person chose Stop** (pressed Stop or closed the window): do not run the command again, not even reworded or
+  wrapped. Ask the person what to do.
+- **Nobody answered in time** (60 seconds by default; the denial says that the time ran out, not Stop): do not run it
+  again by yourself. Tell the person that the time ran out and ask whether to try again.
 - **No window could be shown** (for example `ask-reason.exe` was not found from WSL): do not run it again; tell the
   person.
 

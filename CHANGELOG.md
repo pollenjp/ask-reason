@@ -14,7 +14,9 @@ The first version.
   not cover each other: they go under each other, or side by side when the screen is too short.
 - **Hooks for Claude Code, Codex CLI and Antigravity CLI** (`ask-reason hook claude|codex|agy`), before and after each
   shell command. The hook never approves a command and never changes it: it shows the window, waits for Continue when
-  a rule says so, or denies a command that gives no reason. The window closes when the command ends.
+  a rule says so, or denies a command that gives no reason. The window closes when the command ends. A command run
+  again right after Continue with only op-reason's `OPREASON_` variables put in front of it (Claude Code's auto mode
+  leaves a call that a hook rewrote for the agent to run again) takes over the window instead of asking again.
 - **Rules**: administrator rights on Windows (`gsudo`, Windows `sudo`, `runas`, `Start-Process -Verb RunAs`; they wait
   for Continue) and sign-ins in the browser (`gh auth login`, `gh auth refresh`, `az login`, `gcloud auth login`,
   `gcloud auth application-default login`, `aws sso login`). A JSON file adds, replaces and turns off rules;

@@ -15,7 +15,7 @@ use crate::request::{
 };
 use crate::rules::{self, Os, Rule, Rules};
 use crate::shell::{self, Invocation, program_name};
-use crate::{logview, mask, place, reason, text, time};
+use crate::{logview, mask, place, reason, retry, text, time};
 
 /// The guide for agents (`ask-reason --skill`).
 pub const SKILL: &str = include_str!("../../../skill/SKILL.md");
@@ -180,9 +180,49 @@ fn append(p: &dyn Platform, line: &str) {
     }
 }
 
-/// The note that the window `id` is open (for the hook after the command and for `close`): when it opened, and whether
-/// there is nothing to close (a toast, or no window).
-fn remember(p: &dyn Platform, id: &str, epoch: i64, nothing_to_close: bool) {
+/// The note of an open window, kept as `open/<id>.json` for the call `id`: for the hook after the command, for `close`
+/// and for a retry of a command that the person continued.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Note {
+    /// The window's id: the call's own, or that of the call whose window a retry took over.
+    id: String,
+    /// When that call started.
+    epoch: i64,
+    /// A toast, or no window: nothing to close.
+    nothing_to_close: bool,
+    /// The person chose Continue in the window of the hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continued: Option<Continued>,
+    /// The call is a retry that took over the window: when it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry: Option<i64>,
+}
+
+/// What a retry of a continued command has to match.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Continued {
+    /// When the person chose Continue.
+    epoch: i64,
+    agent: String,
+    session: String,
+    /// [`retry::digest`] of the command.
+    command: String,
+}
+
+impl Note {
+    fn new(id: &str, epoch: i64, nothing_to_close: bool) -> Note {
+        Note {
+            id: id.to_owned(),
+            epoch,
+            nothing_to_close,
+            continued: None,
+            retry: None,
+        }
+    }
+}
+
+/// Keeps `note` for the call `id` (and drops the notes older than [`OPEN_MAX_AGE`]).
+fn remember(p: &dyn Platform, id: &str, note: &Note) {
     let Some(dir) = state_dir(p).map(|d| d.join("open")) else {
         return;
     };
@@ -203,24 +243,77 @@ fn remember(p: &dyn Platform, id: &str, epoch: i64, nothing_to_close: bool) {
             }
         }
     }
-    let note =
-        serde_json::json!({ "id": id, "epoch": epoch, "nothing_to_close": nothing_to_close });
-    let _ = std::fs::write(dir.join(format!("{id}.json")), note.to_string());
+    if let Ok(text) = serde_json::to_string(note) {
+        let _ = std::fs::write(dir.join(format!("{id}.json")), text);
+    }
 }
 
-/// The note of the window `id`, taken away: when it opened and whether there is nothing to close.
-fn recall(p: &dyn Platform, id: &str) -> Option<(i64, bool)> {
+/// The note of the call `id`, taken away.
+fn recall(p: &dyn Platform, id: &str) -> Option<Note> {
     if !request::valid_id(id) {
         return None;
     }
     let path = state_dir(p)?.join("open").join(format!("{id}.json"));
     let text = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(&path);
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some((
-        v["epoch"].as_i64().unwrap_or(0),
-        v["nothing_to_close"].as_bool().unwrap_or(false),
-    ))
+    serde_json::from_str(&text).ok()
+}
+
+/// Writes the end of the call `id` whose note is `note`: of the call whose window it was, and of the retry that took
+/// it over.
+fn note_ended(p: &dyn Platform, id: &str, note: &Note) {
+    let now = time::at(p.epoch());
+    append(
+        p,
+        &log::line(&End::of(&note.id, &now, note.epoch, Ended::Closed, None)),
+    );
+    if let Some(started) = note.retry {
+        append(
+            p,
+            &log::line(&End::of(id, &now, started, Ended::Closed, None)),
+        );
+    }
+}
+
+/// When `call` runs again, with only `OPREASON_` variables set in front, a command that the person continued in the
+/// same session less than [`retry::SECONDS`] ago and whose call has not ended: takes that window over for `call`
+/// (`epoch`: its start) and returns the id of the first call. A window serves one retry.
+fn take_over(p: &dyn Platform, call: &hook::Call, epoch: i64) -> Option<String> {
+    let session = call.session.as_deref()?;
+    let behind = retry::behind_prefix(call.dialect, &call.command)?;
+    let digest = retry::digest(behind);
+    let dir = state_dir(p)?.join("open");
+    let mut found: Option<(i64, PathBuf, Note)> = None;
+    for e in std::fs::read_dir(&dir).ok()?.flatten() {
+        let path = e.path();
+        let Some(note) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Note>(&t).ok())
+        else {
+            continue;
+        };
+        let Some(c) = &note.continued else {
+            continue;
+        };
+        let fits = c.agent == call.agent.name()
+            && c.session == session
+            && c.command == digest
+            && (0..=retry::SECONDS).contains(&(epoch - c.epoch));
+        if fits && found.as_ref().is_none_or(|(at, _, _)| c.epoch > *at) {
+            found = Some((c.epoch, path, note));
+        }
+    }
+    let (_, path, first) = found?;
+    // another hook may take it at the same time: only the one that removes the note has it
+    std::fs::remove_file(&path).ok()?;
+    let id = first.id.clone();
+    let note = Note {
+        continued: None,
+        retry: Some(epoch),
+        ..first
+    };
+    remember(p, &hook::window_id(call), &note);
+    Some(id)
 }
 
 /// The place: the directory (shown with `~`), its repository and branch, the WSL distribution.
@@ -614,7 +707,7 @@ fn show_request(
         if record {
             record_asked(p, req, &req.command, &asked);
             if asked == Asked::Continue {
-                remember(p, &req.id, req.epoch, false);
+                remember(p, &req.id, &Note::new(&req.id, req.epoch, false));
             }
         }
         let _ = writeln!(out, "{}", req.id);
@@ -635,7 +728,11 @@ fn show_request(
     let shown = p.show(req, watch);
     if record {
         record_shown(p, req, &req.command, &shown);
-        remember(p, &req.id, req.epoch, shown != Shown::Window);
+        remember(
+            p,
+            &req.id,
+            &Note::new(&req.id, req.epoch, shown != Shown::Window),
+        );
     }
     let _ = writeln!(out, "{}", req.id);
     match shown {
@@ -661,12 +758,11 @@ fn close(args: &[String], p: &dyn Platform, lang: Lang, err: &mut dyn Write) -> 
         return usage_error(lang, err, &format!("not an id: {id}"));
     }
     p.close(&id);
-    if let Some((started, _)) = recall(p, &id) {
-        let now = time::at(p.epoch());
-        append(
-            p,
-            &log::line(&End::of(&id, &now, started, Ended::Closed, None)),
-        );
+    if let Some(note) = recall(p, &id) {
+        if note.id != id && !note.nothing_to_close {
+            p.close(&note.id);
+        }
+        note_ended(p, &id, &note);
     }
     0
 }
@@ -954,6 +1050,13 @@ fn before(p: &dyn Platform, lang: Lang, call: &hook::Call, err: &mut dyn Write) 
     let agent_proc = p.ancestor(agent.agent().process_names(), true);
     let command = mask::mask_line(&call.command);
     let req = hook_request(p, call, rule, reason, agent_proc.as_ref(), &command);
+    if let Some(first) = take_over(p, call, epoch) {
+        append(
+            p,
+            &log::line(&Start::of(&req, &command, Started::Retry, Some(&first))),
+        );
+        return hook::pass(agent);
+    }
     // one rule that needs a reason is enough (the window shows the rule that waits)
     if let Some(needing) = rules::needs_reason(&hits).filter(|_| missing) {
         append(
@@ -982,7 +1085,17 @@ fn before(p: &dyn Platform, lang: Lang, call: &hook::Call, err: &mut dyn Write) 
         record_asked(p, &req, &command, &asked);
         return match asked {
             Asked::Continue => {
-                remember(p, &req.id, epoch, false);
+                let continued = call.session.clone().map(|session| Continued {
+                    epoch: p.epoch(),
+                    agent: agent.name().to_owned(),
+                    session,
+                    command: retry::digest(&call.command),
+                });
+                let note = Note {
+                    continued,
+                    ..Note::new(&req.id, epoch, false)
+                };
+                remember(p, &req.id, &note);
                 hook::pass(agent)
             }
             Asked::Stop => Some(hook::deny(agent, &messages::stopped(lang, &rule.name))),
@@ -998,22 +1111,22 @@ fn before(p: &dyn Platform, lang: Lang, call: &hook::Call, err: &mut dyn Write) 
     }
     let shown = p.show(&req, agent_proc.as_ref());
     record_shown(p, &req, &command, &shown);
-    remember(p, &req.id, epoch, shown != Shown::Window);
+    remember(
+        p,
+        &req.id,
+        &Note::new(&req.id, epoch, shown != Shown::Window),
+    );
     hook::pass(agent)
 }
 
-/// The hook after a command: closes the call's window and writes its end.
+/// The hook after a command: closes the call's window (or the window it took over) and writes its end.
 fn after(p: &dyn Platform, call: &hook::Call) {
     let id = hook::window_id(call);
-    if let Some((started, nothing_to_close)) = recall(p, &id) {
-        if !nothing_to_close {
-            p.close(&id);
+    if let Some(note) = recall(p, &id) {
+        if !note.nothing_to_close {
+            p.close(&note.id);
         }
-        let now = time::at(p.epoch());
-        append(
-            p,
-            &log::line(&End::of(&id, &now, started, Ended::Closed, None)),
-        );
+        note_ended(p, &id, &note);
     }
 }
 

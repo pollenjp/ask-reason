@@ -123,30 +123,34 @@ pub fn no_reason(lang: Lang, dialect: Dialect, rule: &str, ask: &str, seen: &str
     }
 }
 
-/// The denial after the user chose Stop.
+/// The denial after the user chose Stop: pressed it, or closed the window.
 pub fn stopped(lang: Lang, rule: &str) -> String {
     match lang {
         Lang::En => format!(
-            "{PREFIX}the user chose Stop in ask-reason's window for this command (rule {rule}). Do not run it again, \
-             not even in another form; ask the user what to do."
+            "{PREFIX}the user chose Stop in ask-reason's window for this command (rule {rule}): they pressed Stop or \
+             closed the window, so the command did not run. Do not run it again, not even in another form; ask the \
+             user what to do."
         ),
         Lang::Ja => format!(
             "{PREFIX}ユーザーが ask-reason のウィンドウでこのコマンドに「やめる」を選びました (規則 {rule})。\
-             形を変えても打ち直さず、どうするかをユーザーに聞いてください。"
+             「やめる」を押したか、ウィンドウを閉じました。コマンドは動いていません。形を変えても打ち直さず、\
+             どうするかをユーザーに聞いてください。"
         ),
     }
 }
 
-/// The denial when nobody answered in time.
+/// The denial when nobody answered in time: not Stop.
 pub fn timed_out(lang: Lang, rule: &str, seconds: u64) -> String {
     match lang {
         Lang::En => format!(
-            "{PREFIX}nobody answered ask-reason's window within {seconds} seconds (rule {rule}), so the command was \
-             stopped. Do not run it again; ask the user whether to go on."
+            "{PREFIX}nobody answered ask-reason's window for this command within {seconds} seconds (rule {rule}): \
+             the time ran out, and the user did not choose Stop. The command did not run. Do not run it again by \
+             yourself; tell the user that the time ran out and ask whether to try again."
         ),
         Lang::Ja => format!(
-            "{PREFIX}{seconds} 秒のうちに ask-reason のウィンドウへの答えが無かったので、コマンドを止めました \
-             (規則 {rule})。打ち直さず、続けるかをユーザーに聞いてください。"
+            "{PREFIX}{seconds} 秒のうちに ask-reason のウィンドウへの答えが無く、時間が切れました (規則 {rule})。\
+             「やめる」は選ばれていません。コマンドは動いていません。自分では打ち直さず、時間が切れたことを伝えて、\
+             もう一度試すかをユーザーに聞いてください。"
         ),
     }
 }
@@ -240,5 +244,35 @@ mod tests {
         assert!(stopped(Lang::En, "gsudo").contains("Do not run it again"));
         assert!(timed_out(Lang::Ja, "gsudo", 60).contains("60 秒"));
         assert!(no_window(Lang::En, "gsudo", "x").contains("could not be shown: x"));
+    }
+
+    #[test]
+    fn stop_and_the_time_running_out_read_apart() {
+        let stop = stopped(Lang::En, "gsudo");
+        let late = timed_out(Lang::En, "gsudo", 60);
+        assert!(stop.contains("pressed Stop or closed the window"), "{stop}");
+        assert!(!stop.contains("time"), "{stop}");
+        assert!(
+            late.contains("the time ran out") && late.contains("did not choose Stop"),
+            "{late}"
+        );
+        assert!(!late.contains("pressed"), "{late}");
+        let stop = stopped(Lang::Ja, "gsudo");
+        let late = timed_out(Lang::Ja, "gsudo", 60);
+        assert!(
+            stop.contains("「やめる」を押したか、ウィンドウを閉じました"),
+            "{stop}"
+        );
+        assert!(!stop.contains("時間"), "{stop}");
+        assert!(
+            late.contains("時間が切れました") && late.contains("「やめる」は選ばれていません"),
+            "{late}"
+        );
+        for m in [stopped(Lang::En, "gsudo"), timed_out(Lang::En, "gsudo", 60)] {
+            assert!(
+                m.contains("did not run") && m.contains("(rule gsudo)"),
+                "{m}"
+            );
+        }
     }
 }
