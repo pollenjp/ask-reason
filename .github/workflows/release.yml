@@ -45,9 +45,10 @@ jobs:
           if-no-files-found: error
 
   # ask-reason-windows.zip: ask-reason.exe (crates/ask-reason-win, a Cargo workspace of its own; not signed) with
-  # SKILL.md, the READMEs, CHANGELOG.md and the licenses.
+  # SKILL.md, the READMEs, CHANGELOG.md and the licenses. ask-reason-windows.msi: the per-user installer of those files
+  # (not signed either), made from the zip.
   windows:
-    name: Windows zip
+    name: Windows zip and MSI
     runs-on: windows-2025
     defaults:
       run:
@@ -60,10 +61,12 @@ jobs:
         run: rustup toolchain install
       - name: Build (the C runtime linked statically, see crates/ask-reason-win/.cargo/config.toml)
         run: cargo build --locked --release -p ask-reason-win
-      # windows-exe.yml runs the same script on every pull request
+      # windows-exe.yml runs the same scripts on every pull request, and installs and uninstalls the MSI
       - name: Assets
         shell: pwsh
-        run: ../../.github/scripts/windows-dist.ps1 -Exe target/release/ask-reason.exe -Out dist
+        run: |
+          ../../.github/scripts/windows-dist.ps1 -Exe target/release/ask-reason.exe -Out dist
+          ../../.github/scripts/windows-msi.ps1 -Zip dist/ask-reason-windows.zip -Out dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-dist

@@ -1,6 +1,7 @@
 # ask-reason.exe (crates/ask-reason-win, a Cargo workspace of its own): lints and tests it, builds the exe and the
-# Windows zip of the release, shows its windows and toasts on the runner's desktop and clicks their buttons
-# (.github/scripts/windows-exe-tests.ps1), and puts the screenshots on the pull request. Adapted from op-reason's
+# Windows zip and MSI of the release, shows its windows and toasts on the runner's desktop and clicks their buttons
+# (.github/scripts/windows-exe-tests.ps1), puts the screenshots on the pull request, and installs, changes, upgrades and
+# uninstalls the MSI on another runner (.github/scripts/windows-msi-tests.ps1). Adapted from op-reason's
 # windows-exe.yml.
 name: Windows exe
 
@@ -38,7 +39,7 @@ jobs:
         run: nix develop path:../../nix --command cargo test --locked --workspace
 
   windows:
-    name: ask-reason.exe on Windows (clippy, test, build, zip, windows, screenshots)
+    name: ask-reason.exe on Windows (clippy, test, build, zip, MSI, windows, screenshots)
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -69,12 +70,16 @@ jobs:
       - name: The Windows zip (the script that release.yml runs; it checks the zip's entries)
         shell: pwsh
         run: ../../.github/scripts/windows-dist.ps1 -Exe target/release/ask-reason.exe -Out dist
-      - name: The SHA-256 file checks with sha256sum
+      - name: The Windows MSI, from the zip (the script that release.yml runs; WiX's ICE checks)
+        shell: pwsh
+        run: ../../.github/scripts/windows-msi.ps1 -Zip dist/ask-reason-windows.zip -Out dist
+      - name: The SHA-256 files check with sha256sum
         shell: bash
         working-directory: crates/ask-reason-win/dist
-        run: sha256sum -c ask-reason-windows.zip.sha256
-      # For trying a pull request by hand (the exe is unsigned: Smart App Control may block it).
-      - name: Upload the zip
+        run: sha256sum -c ask-reason-windows.zip.sha256 ask-reason-windows.msi.sha256
+      # For trying a pull request by hand (the exe and the MSI are unsigned: Smart App Control may block them), and for
+      # the msi job.
+      - name: Upload the zip and the MSI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ask-reason-windows
@@ -89,6 +94,35 @@ jobs:
         with:
           name: windows-exe-screenshots
           path: crates/ask-reason-win/screenshots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The MSI that the Windows job made, installed, changed, upgraded and uninstalled without its window, on a runner of
+  # its own: the tests change the user's PATH. They make newer MSIs of the same files (WiX Toolset v3, as above).
+  msi:
+    name: ask-reason-windows.msi (install, change, upgrade, uninstall)
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ask-reason-windows
+          path: dist
+      - name: Install, change, upgrade and uninstall
+        shell: pwsh
+        run: >-
+          ./.github/scripts/windows-msi-tests.ps1
+          -Msi dist/ask-reason-windows.msi -Zip dist/ask-reason-windows.zip -Logs msi-logs
+      - name: Upload the logs of msiexec
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs
+          path: msi-logs/
           if-no-files-found: ignore
           retention-days: 14
 

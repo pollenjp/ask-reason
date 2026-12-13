@@ -24,7 +24,8 @@ runs as hooks of Claude Code, Codex CLI and Antigravity CLI, and around any comm
 | `crates/ask-reason` | the Linux and WSL executable: its `Platform` (on WSL the windows are `ask-reason.exe`'s, through `ASK_REASON_PAYLOAD` and `WSLENV`), the watcher that closes a window when its caller ends, `run`'s signals |
 | `crates/ask-reason-win` | `ask-reason.exe`, **a Cargo workspace of its own** (the `windows` crate stays out of the main `Cargo.lock`): its `Platform`, the window and the toast (Direct2D, DirectWrite), the process of a window (`ask-reason.exe __window`) and its named events |
 | `skill/SKILL.md` | the guide for agents, printed by `ask-reason --skill` |
-| `.github/workflows` | `ci.yml` (Linux, Nix, the core on Windows), `windows-exe.yml` (the exe, its windows on a real desktop, screenshots on the pull request), `release.yml` (a draft release from a `v*` tag) |
+| `installer/windows` | `ask-reason.wxs`, the per-user Windows installer `ask-reason-windows.msi` (WiX Toolset v3): the files of `ask-reason-windows.zip`, and the folder in the user's `PATH` |
+| `.github/workflows` | `ci.yml` (Linux, Nix, the core on Windows), `windows-exe.yml` (the exe, its windows on a real desktop, screenshots on the pull request, the MSI installed, upgraded and uninstalled), `release.yml` (a draft release from a `v*` tag) |
 | `nix/` | the development shell (a flake of its own, read with `path:`); the root `flake.nix` packages the Linux executable |
 
 ## Commands
@@ -48,6 +49,10 @@ needed): `rustup target add --toolchain 1.99.1 x86_64-pc-windows-msvc`, then in 
 a C linker (the development shell has one; set `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` when cargo comes from
 rustup). The windows themselves are checked by `.github/scripts/windows-exe-tests.ps1` in the Windows CI job.
 
+The MSI is built from the zip by `.github/scripts/windows-msi.ps1` with WiX Toolset v3 (on GitHub's Windows runners;
+not in the development shell), and `.github/scripts/windows-msi-tests.ps1` installs, changes, upgrades and uninstalls
+it in its own CI job.
+
 ## Rules of the code
 
 - The hook never approves a command and never changes it, and never exits 2 (agents read 2 as "block"); a hook with
@@ -57,11 +62,14 @@ rustup). The windows themselves are checked by `.github/scripts/windows-exe-test
 - Text that comes from outside (reasons, commands, paths, branch names, rule texts) is shown with its invisible and
   direction-changing characters as code points (`invisible`), and commands are masked (`mask`) before they are shown or
   logged.
-- Every user-facing text exists in English and Japanese. Keep README.md and README.ja.md in step (same sections, same
-  examples).
+- Every user-facing text exists in English and Japanese (but for the installer's pages, WiX's own, which are in
+  English: the READMEs explain them in both). Keep README.md and README.ja.md in step (same sections, same examples).
 - Tests sit next to the code (`#[cfg(test)]`); the command line is tested with a fake `Platform`
   (`crates/ask-reason-core/src/app/tests.rs`).
 - `unsafe` blocks carry a `// SAFETY:` comment.
+- The MSI's `UpgradeCode` and its components' GUIDs (`installer/windows/ask-reason.wxs`) never change: Windows Installer
+  finds the installed version through them to upgrade it. A file added to the zip is added to the `.wxs` too
+  (`windows-msi.ps1` stops while they differ).
 - Code adapted from op-reason keeps a first line that says so (`Adapted from op-reason (<path>)`).
 - A version change goes to `Cargo.toml` and `crates/ask-reason-win/Cargo.toml` together, with its section in
   CHANGELOG.md (`## <version> — <date>`); `.github/scripts/release-notes.sh` checks them.
