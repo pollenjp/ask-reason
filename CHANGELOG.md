@@ -3,6 +3,16 @@
 All notable changes to ask-reason are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.2.0 — 2026-12-14
+
+- **An installer for Windows**, `ask-reason-windows.msi`, next to `ask-reason-windows.zip` in each release. It installs
+  the files of the zip for the current user, without administrator rights, in `%LOCALAPPDATA%\Programs\ask-reason` (or
+  a folder you choose), and adds that folder to your user `PATH` (a feature you can leave out). It works without its
+  window too (`msiexec /i ask-reason-windows.msi /qn`). The installer of a newer version upgrades the installed one in
+  place, in the same folder and with the same features; an older version stops without changing anything. Uninstalling
+  removes what it installed and its `PATH` entry, and leaves your rules and the log in `%LOCALAPPDATA%\ask-reason`. Like
+  `ask-reason.exe`, it is not signed. See the README's Install section.
+
 ## 0.1.0 — 2026-12-09
 
 The first version.
