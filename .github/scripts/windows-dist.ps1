@@ -8,7 +8,7 @@
 #   SKILL.md, README.md, README.ja.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE
 #
 # The release workflow attaches the zip to the draft release; the pull request job (windows-exe.yml) runs the same
-# script, so that this step is tested before a tag needs it.
+# script, so that this step is tested before a tag needs it. windows-msi.ps1 makes the MSI from this zip.
 #
 #   pwsh -File .github/scripts/windows-dist.ps1 -Exe crates\ask-reason-win\target\release\ask-reason.exe -Out dist
 param(

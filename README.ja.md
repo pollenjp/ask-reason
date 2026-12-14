@@ -74,15 +74,17 @@ ask-reason は、エージェントの理由と呼び出しの事実を先に見
 
 [releases](https://github.com/pollenjp/ask-reason/releases) から落とします:
 
-- `ask-reason-windows.zip`: `ask-reason.exe` と、エージェント向けの手引き (`SKILL.md`)、README、ライセンス。
-  `ask-reason.exe` を `PATH` のディレクトリに置きます。署名していないので、スマート アプリ コントロールや SmartScreen が
-  止めることがあります。
+- `ask-reason-windows.msi`: Windows のインストーラー。`ask-reason.exe` を管理者権限なしで自分のユーザーに入れ、`PATH` に
+  足します ([Windows で](#windows-で))。
+- `ask-reason-windows.zip`: 同じファイルを自分で置くためのもの: `ask-reason.exe` と、エージェント向けの手引き
+  (`SKILL.md`)、README、変更履歴、ライセンス。
 - `ask-reason-x86_64-linux` か `ask-reason-aarch64-linux`: Linux と WSL の実行ファイル (static)。`ask-reason` という名前で
   `PATH` に置きます。
 
 WSL のマシンには両方を入れます: WSL に Linux の実行ファイルを、Windows に `ask-reason.exe` を。WSL は自分の `PATH` に
-足す Windows の `PATH` から `ask-reason.exe` を探します。見つからないときは `ASK_REASON_EXE` にそのパス (例
-`/mnt/c/Users/me/bin/ask-reason.exe`) を入れます。
+足す Windows の `PATH` から `ask-reason.exe` を探します (その `PATH` を変えたときは `wsl --shutdown` の後から)。
+見つからないときは `ASK_REASON_EXE` にそのパス (例 `/mnt/c/Users/me/AppData/Local/Programs/ask-reason/ask-reason.exe`)
+を入れます。
 
 どの成果物にも `.sha256` を添えています。動かす前に確かめてください:
 
@@ -93,6 +95,67 @@ sha256sum -c ask-reason-x86_64-linux.sha256
 ```powershell
 (Get-FileHash ask-reason-windows.zip -Algorithm SHA256).Hash   # ask-reason-windows.zip.sha256 の最初の語と比べる
 ```
+
+### Windows で
+
+`ask-reason.exe` とインストーラーは署名していません: 起動の前に SmartScreen が警告することがあり、スマート アプリ
+コントロールがオンだと、起動そのものを止めることがあります (新しい版のたびに)。
+
+#### インストーラーで入れる
+
+PowerShell で、インストーラーと `.sha256` を落とし、確かめてから実行します:
+
+```powershell
+$base = 'https://github.com/pollenjp/ask-reason/releases/latest/download'
+$msi = "$env:TEMP\ask-reason-windows.msi"
+Invoke-WebRequest "$base/ask-reason-windows.msi" -OutFile $msi -UseBasicParsing
+Invoke-WebRequest "$base/ask-reason-windows.msi.sha256" -OutFile "$msi.sha256" -UseBasicParsing
+$want = (Get-Content "$msi.sha256").Split(' ')[0]
+if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne $want) { throw 'SHA-256 が合いません' }
+Start-Process msiexec.exe -ArgumentList "/i `"$msi`"" -Wait
+```
+
+管理者権限は求めません: 自分のユーザーにだけ、`%LOCALAPPDATA%\Programs\ask-reason` (別のフォルダーも選べます) に
+入れます。Custom Setup の画面に feature が 2 つあります:
+
+- **ask-reason** (`Core`、必須): `ask-reason.exe`、`SKILL.md`、README、変更履歴、ライセンス。
+  `ask-reason-windows.zip` と同じファイルです。
+- **Add to user PATH** (`PathExe`、既定でオン): フォルダーをユーザーの `PATH` に足します。後から起こした端末と
+  エージェントが `ask-reason` を呼べ、WSL は `wsl --shutdown` の後に `ask-reason.exe` を見つけます。
+
+画面を出さずに (`/qn`) スクリプトから入れるときは、`msiexec` を待ちます (待たないと、終わる前に戻ります):
+
+```powershell
+$p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn"
+$p.ExitCode   # 0: 入った
+```
+
+`/qn` の後ろに足せるもの:
+
+- `ADDLOCAL=Core`: `PATH` に足さない。
+- `INSTALLFOLDER="<フォルダー>"`: 別のフォルダーに入れる。
+- `/l*v "<ファイル>"`: 記録を書く (落ちたわけが分かる)。
+
+その後:
+
+- **新しい版**: そのインストーラーを同じように実行します。入っている版を、同じフォルダー・同じ feature のまま置き換えます。
+- **古い版**は、新しい版が入っている間は入りません: `msiexec` は 1603 で終わり、記録に
+  "A newer version of ask-reason is installed" と出ます。戻すときは先にアンインストールします。
+- **同じ版をもう一度**入れても、入れ直しにはなりません: Windows Installer は入っている版を変更のために開きます (画面では
+  Change・Repair・Remove)。変更によっては入れたときの MSI のファイルが要り、そのファイルが消えていると 1603 で
+  落ちます。同じ版を入れ直すときは、先にアンインストールします。
+- **feature を変える** (`PATH` に足すかどうか) ときは、**設定 → アプリ → インストールされているアプリ → ask-reason →
+  変更** から。MSI のファイルは要りません。アンインストールして、別の feature で入れ直してもかまいません。
+- **アンインストール** (**インストールされているアプリ → ask-reason → アンインストール**、または上のコマンドの `/i` を
+  `/x` にして、入っている版の MSI で) で、入れたファイルと `PATH` の行が外れます。規則
+  (`%LOCALAPPDATA%\ask-reason\rules.json`) と記録は残ります。先にエージェントの設定から hook を外してください:
+  `"onFailure": "block"` のとき、`ask-reason` が無いと Claude Code はシェルのコマンドを全部止めます。
+- インストーラーと zip は、同じフォルダーで混ぜずにどちらかにします。zip からインストーラーへ移るときは、zip のために
+  `PATH` に足したフォルダーを外します。
+
+#### zip で入れる
+
+`ask-reason-windows.zip` を展開し、`ask-reason.exe` を `PATH` のフォルダーに置きます (ほかのファイルは要りません)。
 
 ### Nix で (Linux と WSL)
 

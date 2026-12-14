@@ -76,7 +76,9 @@ unwrap() {
 ## Assets
 
 See the [README](https://github.com/pollenjp/ask-reason#readme) for installation. `ask-reason-<arch>-linux` is the
-executable for Linux and WSL. `ask-reason-windows.zip` holds `ask-reason.exe` (not signed) with the guide for agents,
-the READMEs and the licenses; on a WSL machine, install both. Each asset has a `.sha256` file.
+executable for Linux and WSL. `ask-reason-windows.msi` installs `ask-reason.exe` for the current user, without
+administrator rights, and adds it to the user's `PATH`; `ask-reason-windows.zip` holds the same files: `ask-reason.exe`
+with the guide for agents, the READMEs, the changelog and the licenses. Neither is signed. On a WSL machine, install
+the Linux executable in WSL and one of the two on Windows. Each asset has a `.sha256` file.
 EOF
 } | unwrap

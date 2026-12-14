@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Adapted from op-reason (installer/windows/op-reason.wxs).
+
+  ask-reason-windows.msi, the per-user Windows installer (WiX Toolset v3): the files of ask-reason-windows.zip in
+  %LOCALAPPDATA%\Programs\ask-reason (or the folder chosen), and that folder in the user's PATH (the feature PathExe),
+  without administrator rights. .github/scripts/windows-msi.ps1 builds it from the zip, with:
+
+    candle.exe -arch x64 -dVersion=<X.Y.Z> -dStageDir=<the zip's folder> -dLicenseRtf=<rtf> ask-reason.wxs
+    light.exe -ext WixUIExtension -sice:ICE61 -sice:ICE91 ask-reason.wixobj
+
+  Keep the UpgradeCode and the components' GUIDs: Windows Installer finds the installed version through the
+  UpgradeCode, to upgrade it, and the components through their GUIDs.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- Id="*": every build has a ProductCode of its own -->
+  <Product Id="*"
+           Name="ask-reason"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="pollenjp"
+           UpgradeCode="83F3A81F-A213-4ECF-8F08-717DC1EF2128">
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             Description="ask-reason installer"
+             Comments="Shows why an AI coding agent asks for your approval, before it asks" />
+
+    <!--
+      An older version, or another build of this version (another ProductCode: a pull request's MSI, then the release's),
+      is removed before this one installs (afterInstallInitialize: it comes back when this one fails, and its PATH entry
+      is not removed after this version added the same one). The features chosen for it are kept (MigrateFeatures, the
+      default). A newer version makes this one stop (ICE61 warns of AllowSameVersionUpgrades; light suppresses it). The
+      same MSI again is a change of the installed product (maintenance), as with any MSI.
+    -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of [ProductName] is installed. To install this version, uninstall that one first." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/pollenjp/ask-reason" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/pollenjp/ask-reason#readme" />
+
+    <!--
+      The folder of the installed version, so that a change, a repair, an upgrade and the uninstall use it (and the
+      uninstall removes the very PATH entry that the install added), while INSTALLFOLDER=... given to msiexec still wins.
+    -->
+    <Property Id="REMEMBERED_INSTALLFOLDER">
+      <RegistrySearch Id="RememberedInstallFolder"
+                      Root="HKCU"
+                      Key="Software\pollenjp\ask-reason"
+                      Name="InstallDir"
+                      Type="raw" />
+    </Property>
+    <CustomAction Id="SaveCmdLineInstallFolder"
+                  Property="CMDLINE_INSTALLFOLDER"
+                  Value="[INSTALLFOLDER]"
+                  Execute="firstSequence" />
+    <CustomAction Id="RestoreRememberedInstallFolder"
+                  Property="INSTALLFOLDER"
+                  Value="[REMEMBERED_INSTALLFOLDER]"
+                  Execute="firstSequence" />
+    <CustomAction Id="RestoreCmdLineInstallFolder"
+                  Property="INSTALLFOLDER"
+                  Value="[CMDLINE_INSTALLFOLDER]"
+                  Execute="firstSequence" />
+    <InstallUISequence>
+      <Custom Action="SaveCmdLineInstallFolder" Before="AppSearch">INSTALLFOLDER</Custom>
+      <Custom Action="RestoreRememberedInstallFolder" After="AppSearch">REMEMBERED_INSTALLFOLDER AND NOT CMDLINE_INSTALLFOLDER</Custom>
+      <Custom Action="RestoreCmdLineInstallFolder" After="RestoreRememberedInstallFolder">CMDLINE_INSTALLFOLDER</Custom>
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <Custom Action="SaveCmdLineInstallFolder" Before="AppSearch">INSTALLFOLDER</Custom>
+      <Custom Action="RestoreRememberedInstallFolder" After="AppSearch">REMEMBERED_INSTALLFOLDER AND NOT CMDLINE_INSTALLFOLDER</Custom>
+      <Custom Action="RestoreCmdLineInstallFolder" After="RestoreRememberedInstallFolder">CMDLINE_INSTALLFOLDER</Custom>
+    </InstallExecuteSequence>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="ask-reason" />
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <!-- No shortcut: ask-reason has no window of its own to open -->
+    <Feature Id="Core"
+             Title="ask-reason"
+             Description="ask-reason.exe, the guide for agents (SKILL.md), the READMEs, the changelog and the licenses."
+             Level="1"
+             Absent="disallow"
+             AllowAdvertise="no"
+             ConfigurableDirectory="INSTALLFOLDER"
+             Display="expand">
+      <ComponentRef Id="Files" />
+
+      <Feature Id="PathExe"
+               Title="Add to user PATH"
+               Description="Adds the install folder to your user PATH: terminals started afterwards run ask-reason, and WSL finds ask-reason.exe after wsl --shutdown."
+               Level="1"
+               AllowAdvertise="no">
+        <ComponentRef Id="UserPath" />
+      </Feature>
+    </Feature>
+
+    <UIRef Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+  </Product>
+
+  <!--
+    The components of a per-user install keep their key paths in HKCU (ICE38) and remove the folders they make (ICE64).
+    The files are those of ask-reason-windows.zip: windows-msi.ps1 stops when they differ.
+  -->
+  <Fragment>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="Files" Guid="3401E665-1734-406A-B088-37E63735AFA0">
+        <File Id="AskReasonExe" Source="$(var.StageDir)\ask-reason.exe" KeyPath="no" />
+        <File Id="SkillMd" Source="$(var.StageDir)\SKILL.md" KeyPath="no" />
+        <File Id="ReadmeMd" Source="$(var.StageDir)\README.md" KeyPath="no" />
+        <File Id="ReadmeJaMd" Source="$(var.StageDir)\README.ja.md" KeyPath="no" />
+        <File Id="ChangelogMd" Source="$(var.StageDir)\CHANGELOG.md" KeyPath="no" />
+        <File Id="LicenseMit" Source="$(var.StageDir)\LICENSE-MIT" KeyPath="no" />
+        <File Id="LicenseApache" Source="$(var.StageDir)\LICENSE-APACHE" KeyPath="no" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\pollenjp\ask-reason"
+                       Name="InstallDir"
+                       Type="string"
+                       Value="[INSTALLFOLDER]"
+                       KeyPath="yes" />
+      </Component>
+
+      <!-- Appended to the user's PATH, and removed from it on uninstall (Permanent="no") -->
+      <Component Id="UserPath" Guid="4A389587-7B5F-4802-AD47-E8734007783B">
+        <Environment Id="UserPathEntry"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Part="last"
+                     Action="set"
+                     Permanent="no"
+                     System="no" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\pollenjp\ask-reason"
+                       Name="PathExe"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

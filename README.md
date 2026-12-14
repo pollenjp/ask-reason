@@ -76,14 +76,16 @@ agent ──(after the command)──> ask-reason hook <agent> ──> the windo
 
 Download from the [releases](https://github.com/pollenjp/ask-reason/releases):
 
-- `ask-reason-windows.zip`: `ask-reason.exe` with the guide for agents (`SKILL.md`), the READMEs and the licenses. Put
-  `ask-reason.exe` in a directory of your `PATH`. It is not signed: Smart App Control or SmartScreen may block it.
+- `ask-reason-windows.msi`: the installer for Windows. It installs `ask-reason.exe` for your user, without
+  administrator rights, and adds it to your `PATH` ([On Windows](#on-windows)).
+- `ask-reason-windows.zip`: the same files, to put in place yourself: `ask-reason.exe` with the guide for agents
+  (`SKILL.md`), the READMEs, the changelog and the licenses.
 - `ask-reason-x86_64-linux` or `ask-reason-aarch64-linux`: the executable for Linux and WSL (static). Install it as
   `ask-reason` in your `PATH`.
 
 On a WSL machine install both: the Linux executable in WSL and `ask-reason.exe` on Windows. WSL finds `ask-reason.exe`
-in the Windows `PATH` that it appends to its own; otherwise set `ASK_REASON_EXE` to its path (such as
-`/mnt/c/Users/me/bin/ask-reason.exe`).
+in the Windows `PATH` that it appends to its own (after `wsl --shutdown`, when that `PATH` changed); otherwise set
+`ASK_REASON_EXE` to its path (such as `/mnt/c/Users/me/AppData/Local/Programs/ask-reason/ask-reason.exe`).
 
 Each asset has a `.sha256` file. Check it before you run the file:
 
@@ -94,6 +96,69 @@ sha256sum -c ask-reason-x86_64-linux.sha256
 ```powershell
 (Get-FileHash ask-reason-windows.zip -Algorithm SHA256).Hash   # compare with the first word of ask-reason-windows.zip.sha256
 ```
+
+### On Windows
+
+`ask-reason.exe` and the installer are not signed: SmartScreen may warn before they start, and with Smart App Control
+on, Windows may refuse to start them at all, again for each new version.
+
+#### With the installer
+
+In PowerShell, download the installer and its `.sha256` file, check it, and run it:
+
+```powershell
+$base = 'https://github.com/pollenjp/ask-reason/releases/latest/download'
+$msi = "$env:TEMP\ask-reason-windows.msi"
+Invoke-WebRequest "$base/ask-reason-windows.msi" -OutFile $msi -UseBasicParsing
+Invoke-WebRequest "$base/ask-reason-windows.msi.sha256" -OutFile "$msi.sha256" -UseBasicParsing
+$want = (Get-Content "$msi.sha256").Split(' ')[0]
+if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne $want) { throw 'the SHA-256 does not match' }
+Start-Process msiexec.exe -ArgumentList "/i `"$msi`"" -Wait
+```
+
+It asks for no administrator rights: it installs for your user only, in `%LOCALAPPDATA%\Programs\ask-reason` unless you
+choose another folder. Its Custom Setup page has two features:
+
+- **ask-reason** (`Core`, needed): `ask-reason.exe`, `SKILL.md`, the READMEs, the changelog and the licenses, the files
+  of `ask-reason-windows.zip`.
+- **Add to user PATH** (`PathExe`, on by default): adds the folder to your user `PATH`. Terminals and agents started
+  afterwards run `ask-reason`; WSL finds `ask-reason.exe` after `wsl --shutdown`.
+
+To install it without its window (`/qn`), as a script does, wait for `msiexec`, which returns before it is done
+otherwise:
+
+```powershell
+$p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn"
+$p.ExitCode   # 0: installed
+```
+
+After `/qn` you can add:
+
+- `ADDLOCAL=Core`: no `PATH` entry.
+- `INSTALLFOLDER="<folder>"`: another folder.
+- `/l*v "<file>"`: a log, which says why it failed.
+
+Afterwards:
+
+- **A newer version**: run its installer the same way. It replaces the installed version in place, in the same folder
+  and with the same features.
+- **An older version** does not install while a newer one is installed: `msiexec` ends with 1603, and the log says
+  "A newer version of ask-reason is installed". Uninstall first to go back.
+- **The same version again** is not installed again: Windows Installer opens the installed copy for a change (with its
+  window: Change, Repair or Remove). Some changes need the MSI file it was installed from, and fail (1603) when that
+  file is gone. To install the same version again, uninstall it first.
+- **To change the features** (the `PATH` entry), use **Settings → Apps → Installed apps → ask-reason → Modify**; it
+  does not need the MSI file. Or uninstall, and install again with other features.
+- **Uninstalling** (**Installed apps → ask-reason → Uninstall**, or the command above with `/x` in place of `/i` and
+  the MSI of the installed version) removes the installed files and the `PATH` entry. Your rules
+  (`%LOCALAPPDATA%\ask-reason\rules.json`) and the log stay. Remove the hooks from your agents' settings first: with
+  `"onFailure": "block"`, Claude Code blocks every shell command once `ask-reason` is gone.
+- Use the installer or the zip, not both in one folder. When you move from the zip to the installer, remove the folder
+  that you added to the `PATH` for the zip.
+
+#### With the zip
+
+Unpack `ask-reason-windows.zip` and put `ask-reason.exe` in a folder of your `PATH` (it needs none of the other files).
 
 ### With Nix (Linux and WSL)
 
