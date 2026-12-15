@@ -31,6 +31,9 @@ fi
 if [ "$1" = color ]; then
   printf 'win-color:%s\n' "$*"
 fi
+if [ "$1" = settings ]; then
+  printf 'win-settings:%s\n' "$*"
+fi
 exit 0
 "#;
 
@@ -367,6 +370,50 @@ fn color_and_test_window_on_wsl_delegate_to_exe() {
     let o = b.run(
         true,
         &["color", "get"],
+        "",
+        &[("ASK_REASON_EXE", "/nonexistent/ask-reason.exe")],
+    );
+    assert_eq!(o.status.code(), Some(127));
+    assert!(text(&o.stderr).contains("ask-reason.exe was not found"));
+}
+
+#[test]
+fn settings_and_win_notify_on_wsl_delegate_to_exe() {
+    let b = Box::new("settings");
+    // `settings --help` runs locally without calling ask-reason.exe
+    let o = b.run(true, &["settings", "--help"], "", &[]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(text(&o.stdout).contains("ask-reason settings"));
+    assert_eq!(b.fake_log(), "");
+
+    // `settings` and `settings get` delegate to ask-reason.exe
+    let o = b.run(
+        true,
+        &["settings"],
+        "",
+        &[("ASK_REASON_WIN_NOTIFY", "off"), ("ASK_REASON_LANG", "ja")],
+    );
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(text(&o.stdout), "win-settings:settings\n");
+    let log = b.fake_log();
+    assert!(log.contains("args: settings\n"), "{log}");
+    assert!(log.contains("ASK_REASON_WIN_NOTIFY/u"), "{log}");
+    assert!(log.contains("ASK_REASON_LANG/u"), "{log}");
+
+    // `show` forwards ASK_REASON_WIN_NOTIFY via WSLENV
+    let o = b.run(
+        true,
+        &["show", "--reason", "r"],
+        "",
+        &[("ASK_REASON_WIN_NOTIFY", "off")],
+    );
+    assert_eq!(o.status.code(), Some(0));
+    assert!(b.fake_log().contains("ASK_REASON_WIN_NOTIFY/u"));
+
+    // Missing ask-reason.exe on WSL exits 127
+    let o = b.run(
+        true,
+        &["settings"],
         "",
         &[("ASK_REASON_EXE", "/nonexistent/ask-reason.exe")],
     );

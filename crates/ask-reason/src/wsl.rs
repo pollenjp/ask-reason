@@ -147,6 +147,12 @@ pub fn show(exe: &Path, req: &Request) -> Shown {
     {
         wslenv.push("ASK_REASON_TEST_WINDOW/u");
     }
+    if std::env::var(ask_reason_core::settings::ENV_WIN_NOTIFY)
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_WIN_NOTIFY/u");
+    }
     match run_exe(
         exe,
         &["show", "--payload-env"],
@@ -175,6 +181,12 @@ pub fn ask(exe: &Path, req: &Request) -> Asked {
         .is_some_and(|v| !v.is_empty())
     {
         wslenv.push("ASK_REASON_TEST_WINDOW/u");
+    }
+    if std::env::var(ask_reason_core::settings::ENV_WIN_NOTIFY)
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_WIN_NOTIFY/u");
     }
     // past the time to answer, a little: a hook's timeout (90 s in the README) must not run out first
     let limit = Duration::from_secs(req.timeout + 15);
@@ -259,6 +271,48 @@ pub fn color(exe: &Path, args: &[String], out: &mut dyn Write, err: &mut dyn Wri
         .is_some_and(|v| !v.is_empty())
     {
         wslenv.push("ASK_REASON_TEST_WINDOW/u");
+    }
+    match run_exe(exe, &argv, None, &wslenv, Duration::from_secs(30)) {
+        Err(e) => {
+            let _ = writeln!(err, "{}{e}", ask_reason_core::messages::PREFIX);
+            1
+        }
+        Ok(o) => {
+            let _ = out.write_all(o.out.as_bytes());
+            let _ = err.write_all(o.err.as_bytes());
+            match o.code {
+                Some(c) => c,
+                None => {
+                    let _ = writeln!(err, "{}{}", ask_reason_core::messages::PREFIX, failure(&o));
+                    1
+                }
+            }
+        }
+    }
+}
+
+/// Delegates `ask-reason settings <args>` to `exe` on Windows, forwarding relevant environment variables when set in
+/// WSL.
+pub fn settings(exe: &Path, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut argv: Vec<&str> = Vec::with_capacity(1 + args.len());
+    argv.push("settings");
+    argv.extend(args.iter().map(String::as_str));
+    let mut wslenv: Vec<&str> = Vec::new();
+    for (var, spec) in [
+        ("ASK_REASON_LANG", "ASK_REASON_LANG/u"),
+        (ask_reason_core::sound::ENV_SOUND, "ASK_REASON_SOUND/u"),
+        (
+            ask_reason_core::settings::ENV_WIN_NOTIFY,
+            "ASK_REASON_WIN_NOTIFY/u",
+        ),
+        (
+            ask_reason_core::color::ENV_TEST_WINDOW,
+            "ASK_REASON_TEST_WINDOW/u",
+        ),
+    ] {
+        if std::env::var(var).ok().is_some_and(|v| !v.is_empty()) {
+            wslenv.push(spec);
+        }
     }
     match run_exe(exe, &argv, None, &wslenv, Duration::from_secs(30)) {
         Err(e) => {

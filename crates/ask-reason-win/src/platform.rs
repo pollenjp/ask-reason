@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ask_reason_core::app::{Asked, NoWindow, Platform, Proc, Ran, Shown};
+use ask_reason_core::lang::Lang;
 use ask_reason_core::request::{Display, Request};
 use ask_reason_core::rules::Os;
+use ask_reason_core::settings::{StartMenuAct, StartMenuStatus};
 use ask_reason_core::sound::Sound;
 use windows::Win32::Foundation::{WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForMultipleObjects};
@@ -167,5 +169,13 @@ impl Platform for Win {
 
     fn play_sound(&self, sound: &Sound) -> Result<(), String> {
         crate::win::sound::play_sync(sound)
+    }
+
+    fn open_settings(&self, _lang: Lang) -> Result<(), String> {
+        crate::win::settings::launch()
+    }
+
+    fn start_menu(&self, act: StartMenuAct) -> Result<StartMenuStatus, String> {
+        crate::win::settings::start_menu(act)
     }
 }

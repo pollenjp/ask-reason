@@ -26,6 +26,8 @@ pub fn usage(lang: Lang) -> &'static str {
       Shows, sets, lists or tests the notification sound played when a window opens.
   ask-reason color [get|set|reset|list|preview]
       Shows, sets, resets, lists or previews the window color palette.
+  ask-reason settings [get|set <key> <value>]
+      Opens the settings window (Windows/WSL), or shows/updates settings from the command line.
   ask-reason --skill | --version | --help
 
 Options of run and show:
@@ -46,8 +48,8 @@ Options of show only:
   --test-window       open in test mode (collapsed initially, [TEST] badge, test palette)
 
 Environment: ASK_REASON (the reason), ASK_REASON_LANG (en or ja), ASK_REASON_RULES (the rules file),
-ASK_REASON_SOUND (the notification sound), ASK_REASON_TEST_WINDOW (1 for test mode),
-ASK_REASON_EXE (WSL: the path of ask-reason.exe).
+ASK_REASON_SOUND (the notification sound), ASK_REASON_WIN_NOTIFY (on or off),
+ASK_REASON_TEST_WINDOW (1 for test mode), ASK_REASON_EXE (WSL: the path of ask-reason.exe).
 "
         }
         Lang::Ja => {
@@ -68,6 +70,8 @@ ASK_REASON_EXE (WSL: the path of ask-reason.exe).
       ウィンドウが開くときの通知音を表示・設定・一覧・試聴します。
   ask-reason color [get|set|reset|list|preview]
       ウィンドウのカラー設定を表示・設定・リセット・一覧・プレビューします。
+  ask-reason settings [get|set <項目> <値>]
+      設定画面を開きます (Windows/WSL)、または設定を CLI で表示・変更します。
   ask-reason --skill | --version | --help
 
 run と show のオプション:
@@ -88,7 +92,8 @@ show だけのオプション:
   --test-window       テストモードで開く (初期折りたたみ・[TEST] バッジ・テスト専用色)
 
 環境変数: ASK_REASON (理由)・ASK_REASON_LANG (en か ja)・ASK_REASON_RULES (規則のファイル)・
-ASK_REASON_SOUND (通知音)・ASK_REASON_TEST_WINDOW (1 でテストモード)・ASK_REASON_EXE (WSL: ask-reason.exe のパス)。
+ASK_REASON_SOUND (通知音)・ASK_REASON_WIN_NOTIFY (on か off)・ASK_REASON_TEST_WINDOW (1 でテストモード)・
+ASK_REASON_EXE (WSL: ask-reason.exe のパス)。
 "
         }
     }
@@ -176,6 +181,39 @@ pub fn color_unsupported(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "ask-reason configures window colors on Windows and from WSL only",
         Lang::Ja => "ask-reason がウィンドウのカラーを設定できるのは Windows と WSL だけです",
+    }
+}
+
+pub fn settings_usage(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Usage:
+  ask-reason settings                           Open the Windows settings window
+  ask-reason settings get                       Show current settings (language, sound, Windows notification, colors, Start menu)
+  ask-reason settings set lang <auto|en|ja>     Set the display language (auto follows ASK_REASON_LANG, else English)
+  ask-reason settings set win-notify <on|off|default>
+                                                Enable or disable silent Windows (WinRT Toast) notifications
+  ask-reason settings set start-menu <on|off>   Add or remove the Start menu shortcut for ask-reason settings
+"
+        }
+        Lang::Ja => {
+            "使い方:
+  ask-reason settings                           Windows の設定画面を開きます
+  ask-reason settings get                       現在の設定 (言語・通知音・Windows 通知・配色・スタートメニュー) を出します
+  ask-reason settings set lang <auto|en|ja>     表示言語を設定します (auto は ASK_REASON_LANG に従い、無ければ英語)
+  ask-reason settings set win-notify <on|off|default>
+                                                Windows 通知 (サイレント WinRT Toast) を ON / OFF します
+  ask-reason settings set start-menu <on|off>   スタートメニューの ask-reason 設定ショートカットを登録・削除します
+"
+        }
+    }
+}
+
+/// Why settings commands are unavailable: on Linux without WSL.
+pub fn settings_unsupported(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "ask-reason settings are available on Windows and from WSL only",
+        Lang::Ja => "ask-reason の設定画面と設定操作は Windows と WSL だけで使えます",
     }
 }
 

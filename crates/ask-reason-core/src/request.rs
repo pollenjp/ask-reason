@@ -215,6 +215,12 @@ pub struct Request {
     /// Whether the window opens in test mode (collapsed initially, `[TEST]` badge, `colors.test` palette).
     #[serde(default, skip_serializing_if = "is_false")]
     pub test_window: bool,
+    /// Whether `lang` came explicitly from `ASK_REASON_LANG` (so Windows `settings.json` `"lang"` does not override it).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lang_from_env: bool,
+    /// Optional per-request override for Windows (WinRT Toast) notifications (e.g. `Some(false)` for color previews).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_notify: Option<bool>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -296,6 +302,8 @@ mod tests {
             command_chars: 13,
             sound: None,
             test_window: false,
+            lang_from_env: false,
+            win_notify: None,
         }
     }
 

@@ -35,6 +35,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
   [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
   [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
@@ -45,11 +46,14 @@ public static class W {
 [void][W]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
 
 $state = Join-Path ([IO.Path]::GetTempPath()) "ask-reason-tests-$PID"
-New-Item -ItemType Directory -Force -Path $state | Out-Null
+$roaming = Join-Path $state 'roaming'
+New-Item -ItemType Directory -Force -Path $state, $roaming | Out-Null
 $env:LOCALAPPDATA = $state
+$env:APPDATA = $roaming
 $env:ASK_REASON_LANG = 'en'
 # Keep automated runs quiet and compact by default; individual tests below override when checking expanded UI or sound.
 $env:ASK_REASON_SOUND = 'off'
+$env:ASK_REASON_WIN_NOTIFY = 'off'
 $env:ASK_REASON_TEST_WINDOW = '1'
 Remove-Item Env:ASK_REASON -ErrorAction SilentlyContinue
 $failures = [Collections.Generic.List[string]]::new()
@@ -515,6 +519,77 @@ Check ($LASTEXITCODE -eq 0) 'color reset exits 0'
 $settingsPath = Join-Path $state 'ask-reason\settings.json'
 $settingsJson = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
 Check ($settingsJson.v -eq 1 -and -not ($settingsJson.PSObject.Properties.Name -contains 'colors')) 'color reset removes colors from settings.json'
+
+# 14. Settings CLI, test-mode notification suppression, Start Menu shortcut, and no-args terminal usage
+$noArgs = Start-Ask @()
+Check ($noArgs.WaitForExit(10000) -and $noArgs.ExitCode -eq 2) "no args in terminal/redirected stdout exits 2 ($($noArgs.ExitCode))"
+With-Env @{ ASK_REASON_WIN_NOTIFY = $null; ASK_REASON_LANG = $null; ASK_REASON_TEST_WINDOW = '1' } {
+  $sgetTest = (& $Exe settings get) -join "`n"
+  Check ($LASTEXITCODE -eq 0 -and $sgetTest -match 'Win notify:\s+off \(ASK_REASON_TEST_WINDOW\)') 'test mode suppresses Windows notifications'
+}
+With-Env @{ ASK_REASON_WIN_NOTIFY = $null; ASK_REASON_LANG = $null; ASK_REASON_TEST_WINDOW = '0' } {
+  $sget0 = (& $Exe settings get) -join "`n"
+  Check ($LASTEXITCODE -eq 0 -and $sget0 -match 'Language:\s+auto \(effective: en\)' -and $sget0 -match 'Win notify:\s+on \(default\)') 'settings get shows defaults'
+  $null = & $Exe settings set win-notify off
+  Check ($LASTEXITCODE -eq 0) 'settings set win-notify off exits 0'
+  $null = & $Exe settings set lang ja
+  Check ($LASTEXITCODE -eq 0) 'settings set lang ja exits 0'
+  $sgetJa = (& $Exe settings get) -join "`n"
+  Check ($LASTEXITCODE -eq 0 -and $sgetJa -match '言語:' -and $sgetJa -match 'off \(settings\.json\)') 'saved lang and win_notify take effect when env vars are unset'
+  # Start Menu shortcut creation & removal in isolated APPDATA
+  $null = & $Exe settings set start-menu on
+  $lnkPath = Join-Path $roaming 'Microsoft\Windows\Start Menu\Programs\ask-reason.lnk'
+  Check ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $lnkPath)) 'settings set start-menu on creates ask-reason.lnk'
+  if (Test-Path -LiteralPath $lnkPath) {
+    $wsh = New-Object -ComObject WScript.Shell
+    try {
+      $lnk = $wsh.CreateShortcut($lnkPath)
+      Check ($lnk.TargetPath -eq $Exe -and $lnk.Arguments.Trim() -eq 'settings') "shortcut targets exe with settings ('$($lnk.TargetPath)' '$($lnk.Arguments)')"
+    } finally {
+      [void][Runtime.InteropServices.Marshal]::ReleaseComObject($wsh)
+    }
+  }
+  $null = & $Exe settings set start-menu off
+  Check ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $lnkPath)) 'settings set start-menu off removes ask-reason.lnk'
+  $null = & $Exe settings set lang auto
+  $null = & $Exe settings set win-notify on
+  Check ($LASTEXITCODE -eq 0) 'settings reset lang/win-notify exits 0'
+}
+
+# 15. Native Win32 Settings Window GUI (Light EN, single-instance check, Dark JA)
+With-Env @{ ASK_REASON_LANG = $null; ASK_REASON_WIN_NOTIFY = 'off'; ASK_REASON_TEST_WINDOW = '0' } {
+  Set-Dark $false
+  $null = & $Exe settings set lang en
+  $null = & $Exe settings
+  Check ($LASTEXITCODE -eq 0) 'ask-reason settings exits 0 immediately'
+  $hs = Wait-Window 'ask-reason-settings' 'ask-reason settings' 8000
+  Check ($hs -ne [IntPtr]::Zero) 'settings window appears (Light EN)'
+  if ($hs -ne [IntPtr]::Zero) {
+    Start-Sleep -Milliseconds 600
+    Shot $hs '08-settings-light-en.png' 12
+    # Launching a second time foregrounds the existing window without creating a second one
+    $null = & $Exe settings
+    Start-Sleep -Milliseconds 300
+    $wins = Windows-Of 'ask-reason-settings'
+    Check ($wins.Count -eq 1) "single settings window instance ($($wins.Count))"
+    [void][W]::PostMessageW($hs, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Check (Wait-Gone $hs 5000) 'settings window closes on WM_CLOSE'
+  }
+
+  Set-Dark $true
+  $null = & $Exe settings set lang ja
+  $null = & $Exe settings
+  $hsJa = Wait-Window 'ask-reason-settings' 'ask-reason の設定' 8000
+  Check ($hsJa -ne [IntPtr]::Zero) 'settings window appears (Dark JA)'
+  if ($hsJa -ne [IntPtr]::Zero) {
+    Start-Sleep -Milliseconds 600
+    Shot $hsJa '09-settings-dark-ja.png' 12
+    [void][W]::PostMessageW($hsJa, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Check (Wait-Gone $hsJa 5000) 'Dark JA settings window closes on WM_CLOSE'
+  }
+  $null = & $Exe settings set lang auto
+  Set-Dark $false
+}
 
 Write-Host ''
 if ($failures.Count -gt 0) {

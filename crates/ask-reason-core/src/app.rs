@@ -15,6 +15,9 @@ use crate::request::{
     self, Agent, Both, Caller, Display, Kind, Place, ReasonSource, Request, Trigger,
 };
 use crate::rules::{self, Os, Rule, Rules};
+use crate::settings::{
+    self, LangSetting, StartMenuAct, StartMenuState, StartMenuStatus, WinNotifySource,
+};
 use crate::shell::{self, Invocation, program_name};
 use crate::sound::{self, Preset, Setting, Sound, SoundSource};
 use crate::{logview, mask, place, reason, retry, text, time};
@@ -146,6 +149,39 @@ pub trait Platform {
     ) -> Option<i32> {
         None
     }
+    /// On WSL: delegates `ask-reason settings <args>` to `ask-reason.exe` on Windows. Returns `None` when handled
+    /// locally.
+    fn settings_remote(
+        &self,
+        _args: &[String],
+        _out: &mut dyn Write,
+        _err: &mut dyn Write,
+    ) -> Option<i32> {
+        None
+    }
+    /// Opens the settings window (Windows only).
+    fn open_settings(&self, lang: Lang) -> Result<(), String> {
+        Err(messages::settings_unsupported(lang).to_owned())
+    }
+    /// Inspects, creates, or removes the Start menu shortcut (Windows only).
+    fn start_menu(&self, _act: StartMenuAct) -> Result<StartMenuStatus, String> {
+        Err("Start menu shortcuts are available on Windows only".to_owned())
+    }
+}
+
+fn saved_lang(p: &dyn Platform) -> Option<Lang> {
+    if p.os() != Os::Windows {
+        return None;
+    }
+    sound::settings_path(true, &|k| p.env(k))
+        .and_then(|path| settings::load_general(&path).settings.lang)
+}
+
+fn resolve_lang(p: &dyn Platform) -> Lang {
+    if let Some(v) = p.env(lang::ENV_LANG).filter(|v| !v.is_empty()) {
+        return Lang::from_code(&v);
+    }
+    saved_lang(p).unwrap_or(Lang::En)
 }
 
 /// Runs the command line `args` (without the program's name). Returns the exit code.
@@ -156,7 +192,7 @@ pub fn main(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let lang = lang::resolve(&|k| p.env(k));
+    let lang = resolve_lang(p);
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
         None => {
@@ -183,6 +219,7 @@ pub fn main(
         Some("log") => logview::run(rest, state_dir(p).as_deref(), p.epoch(), lang, out, err),
         Some("sound") => sound_cmd(rest, p, lang, out, err),
         Some("color") => color_cmd(rest, p, lang, out, err),
+        Some("settings") => settings_cmd(rest, p, lang, out, err),
         Some(other) => {
             let _ = writeln!(err, "{PREFIX}unknown command: {other}");
             let _ = err.write_all(messages::usage(lang).as_bytes());
@@ -453,11 +490,12 @@ fn request_of(
     });
     let test_window =
         test_window || color::is_test_window_env(p.env(color::ENV_TEST_WINDOW).as_deref());
+    let lang_from_env = lang::env_explicit(&|k| p.env(k));
     Request {
         v: request::VERSION,
         id,
         trigger,
-        lang: lang::resolve(&|k| p.env(k)).code().to_owned(),
+        lang: resolve_lang(p).code().to_owned(),
         time: time::at(epoch).hms,
         epoch,
         kind: a.kind,
@@ -476,6 +514,8 @@ fn request_of(
         command_chars: text::chars(&shown),
         sound,
         test_window,
+        lang_from_env,
+        win_notify: None,
     }
 }
 
@@ -694,6 +734,12 @@ fn show(
         };
         if o.test_window || color::is_test_window_env(p.env(color::ENV_TEST_WINDOW).as_deref()) {
             req.test_window = true;
+        }
+        if !req.lang_from_env
+            && !lang::env_explicit(&|k| p.env(k))
+            && let Some(saved) = saved_lang(p)
+        {
+            req.lang = saved.code().to_owned();
         }
         return show_request(&req, None, p, out, err, false);
     }
@@ -2068,6 +2114,8 @@ fn color_preview(
         command_chars: 35,
         sound: Some("off".to_owned()),
         test_window: test_mode,
+        lang_from_env: lang::env_explicit(&|k| p.env(k)),
+        win_notify: Some(false),
     };
     match p.show(&req, None) {
         Shown::Window | Shown::Toast => {
@@ -2082,6 +2130,280 @@ fn color_preview(
                 NoWindow::Failed(_) => 1,
             }
         }
+    }
+}
+
+fn settings_usage_error(lang: Lang, err: &mut dyn Write, msg: &str) -> i32 {
+    let _ = writeln!(err, "{PREFIX}{msg}");
+    let _ = err.write_all(messages::settings_usage(lang).as_bytes());
+    EXIT_USAGE
+}
+
+fn settings_cmd(
+    args: &[String],
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("-h" | "--help" | "help") if args.len() == 1 => {
+            let _ = out.write_all(messages::settings_usage(lang).as_bytes());
+            return 0;
+        }
+        None => {}
+        Some("get") => {
+            if args.len() != 1 {
+                return settings_usage_error(lang, err, "settings get takes no arguments");
+            }
+        }
+        Some("set") => {
+            if args.len() != 3 {
+                return settings_usage_error(lang, err, "settings set takes <key> <value>");
+            }
+            if !matches!(args[1].as_str(), "lang" | "win-notify" | "start-menu") {
+                return settings_usage_error(
+                    lang,
+                    err,
+                    &format!(
+                        "unknown setting: {} (expected lang, win-notify or start-menu)",
+                        args[1]
+                    ),
+                );
+            }
+        }
+        Some(other) => {
+            return settings_usage_error(lang, err, &format!("unknown settings command: {other}"));
+        }
+    }
+
+    if let Some(code) = p.settings_remote(args, out, err) {
+        return code;
+    }
+
+    if p.os() != Os::Windows {
+        let _ = writeln!(err, "{PREFIX}{}", messages::settings_unsupported(lang));
+        return 1;
+    }
+
+    match args.first().map(String::as_str) {
+        None => match p.open_settings(lang) {
+            Ok(()) => 0,
+            Err(e) => {
+                let _ = writeln!(err, "{PREFIX}{e}");
+                1
+            }
+        },
+        Some("get") => settings_get(p, lang, out, err),
+        Some("set") => settings_set(p, &args[1], &args[2], lang, out, err),
+        _ => unreachable!(),
+    }
+}
+
+fn settings_get(p: &dyn Platform, lang: Lang, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let Some(path) = sound::settings_path(true, &|k| p.env(k)) else {
+        let _ = writeln!(err, "{PREFIX}LOCALAPPDATA is not set");
+        return 1;
+    };
+    let general = settings::load_general(&path);
+    let sound_loaded = sound::load_settings(&path);
+    let colors_loaded = color::load_colors(&path);
+    let file_state = if !general.found && general.error.is_none() {
+        match lang {
+            Lang::En => " (not found)",
+            Lang::Ja => " (ありません)",
+        }
+    } else {
+        ""
+    };
+    let lang_saved = LangSetting::from_saved(general.settings.lang);
+    let lang_env = p.env(lang::ENV_LANG).filter(|v| !v.is_empty());
+    let lang_eff = resolve_lang(p);
+    let (sound_eff, sound_src) = sound::resolve_with_source(
+        p.env(sound::ENV_SOUND).as_deref(),
+        sound_loaded.setting.as_ref(),
+    );
+    let test_mode = color::is_test_window_env(p.env(color::ENV_TEST_WINDOW).as_deref());
+    let notify_env = p.env(settings::ENV_WIN_NOTIFY).filter(|v| !v.is_empty());
+    let (notify_eff, notify_src) = settings::resolve_win_notify_with_source(
+        test_mode,
+        notify_env.as_deref(),
+        general.settings.win_notify,
+    );
+    let notify_word = if notify_eff { "on" } else { "off" };
+    let notify_src_label = match (notify_src, lang) {
+        (WinNotifySource::TestMode, _) => color::ENV_TEST_WINDOW,
+        (WinNotifySource::Env, _) => settings::ENV_WIN_NOTIFY,
+        (WinNotifySource::Settings, _) => sound::FILE,
+        (WinNotifySource::Default, Lang::En) => "default",
+        (WinNotifySource::Default, Lang::Ja) => "既定",
+    };
+    let sound_src_label = match (sound_src, lang) {
+        (SoundSource::Env, _) => sound::ENV_SOUND,
+        (SoundSource::Settings, _) => sound::FILE,
+        (SoundSource::Default, Lang::En) => "default",
+        (SoundSource::Default, Lang::Ja) => "既定",
+    };
+    let start_menu_text = match p.start_menu(StartMenuAct::Look) {
+        Ok(st) => match st.state {
+            StartMenuState::Ok => format!("on ({})", st.path),
+            StartMenuState::Differs(target) => format!("on (points to {target})"),
+            StartMenuState::Missing => "off".to_owned(),
+            StartMenuState::Foreign(what) => format!("foreign ({what})"),
+        },
+        Err(e) => format!("error ({e})"),
+    };
+    let normal_preset = colors_loaded.colors.normal.preset;
+    let test_preset = colors_loaded.colors.test.preset;
+    match lang {
+        Lang::En => {
+            let _ = writeln!(out, "Settings file:  {}{file_state}", path.display());
+            let _ = writeln!(
+                out,
+                "Language:       {} (effective: {}{})",
+                lang_saved.as_str(),
+                lang_eff.code(),
+                lang_env
+                    .as_deref()
+                    .map(|v| format!(", {}={v}", lang::ENV_LANG))
+                    .unwrap_or_default()
+            );
+            let _ = writeln!(
+                out,
+                "Sound:          {} ({sound_src_label})",
+                sound_eff.as_str()
+            );
+            let _ = writeln!(out, "Win notify:     {notify_word} ({notify_src_label})");
+            let _ = writeln!(
+                out,
+                "Colors:         normal={}, test={}",
+                normal_preset.name(),
+                test_preset.name()
+            );
+            let _ = writeln!(out, "Start menu:     {start_menu_text}");
+        }
+        Lang::Ja => {
+            let _ = writeln!(out, "設定ファイル:   {}{file_state}", path.display());
+            let _ = writeln!(
+                out,
+                "言語:           {} (実効: {}{})",
+                lang_saved.as_str(),
+                lang_eff.code(),
+                lang_env
+                    .as_deref()
+                    .map(|v| format!("、{}={v}", lang::ENV_LANG))
+                    .unwrap_or_default()
+            );
+            let _ = writeln!(
+                out,
+                "通知音:         {} ({sound_src_label})",
+                sound_eff.as_str()
+            );
+            let _ = writeln!(out, "Windows 通知:   {notify_word} ({notify_src_label})");
+            let _ = writeln!(
+                out,
+                "配色:           normal={}, test={}",
+                normal_preset.name(),
+                test_preset.name()
+            );
+            let _ = writeln!(out, "スタートメニュー: {start_menu_text}");
+        }
+    }
+    if let Some(e) = general.error.or(sound_loaded.error).or(colors_loaded.error) {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return EXIT_USAGE;
+    }
+    0
+}
+
+fn settings_set(
+    p: &dyn Platform,
+    key: &str,
+    raw: &str,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match key {
+        "lang" => {
+            let setting = match LangSetting::parse(raw) {
+                Ok(s) => s,
+                Err(e) => return settings_usage_error(lang, err, &e),
+            };
+            let Some(path) = sound::settings_path(true, &|k| p.env(k)) else {
+                let _ = writeln!(err, "{PREFIX}LOCALAPPDATA is not set");
+                return 1;
+            };
+            if let Err(e) = settings::save_lang(&path, setting) {
+                let _ = writeln!(err, "{PREFIX}{e}");
+                return 1;
+            }
+            match lang {
+                Lang::En => {
+                    let _ = writeln!(out, "Language: {}", setting.as_str());
+                }
+                Lang::Ja => {
+                    let _ = writeln!(out, "言語: {}", setting.as_str());
+                }
+            }
+            0
+        }
+        "win-notify" => {
+            let enabled = match settings::parse_win_notify_setting(raw) {
+                Ok(b) => b,
+                Err(e) => return settings_usage_error(lang, err, &e),
+            };
+            let Some(path) = sound::settings_path(true, &|k| p.env(k)) else {
+                let _ = writeln!(err, "{PREFIX}LOCALAPPDATA is not set");
+                return 1;
+            };
+            if let Err(e) = settings::save_win_notify(&path, enabled) {
+                let _ = writeln!(err, "{PREFIX}{e}");
+                return 1;
+            }
+            let word = if enabled { "on" } else { "off" };
+            match lang {
+                Lang::En => {
+                    let _ = writeln!(out, "Win notify: {word}");
+                }
+                Lang::Ja => {
+                    let _ = writeln!(out, "Windows 通知: {word}");
+                }
+            }
+            0
+        }
+        "start-menu" => {
+            let act = match raw.trim().to_ascii_lowercase().as_str() {
+                "on" | "1" | "true" | "yes" => StartMenuAct::Place,
+                "off" | "0" | "false" | "no" => StartMenuAct::Remove,
+                _ => {
+                    return settings_usage_error(
+                        lang,
+                        err,
+                        &format!("start-menu must be on or off, not {raw:?}"),
+                    );
+                }
+            };
+            match p.start_menu(act) {
+                Ok(st) => {
+                    let word = if st.state.is_on() { "on" } else { "off" };
+                    match lang {
+                        Lang::En => {
+                            let _ = writeln!(out, "Start menu: {word} ({})", st.path);
+                        }
+                        Lang::Ja => {
+                            let _ = writeln!(out, "スタートメニュー: {word} ({})", st.path);
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "{PREFIX}{e}");
+                    1
+                }
+            }
+        }
+        _ => unreachable!(),
     }
 }
 

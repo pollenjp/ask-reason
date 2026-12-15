@@ -33,14 +33,33 @@ impl Lang {
             Lang::En
         }
     }
+    /// Exactly `en` or `ja` (a saved choice), anything else → `None`.
+    pub fn parse_exact(code: &str) -> Option<Lang> {
+        match code {
+            "en" => Some(Lang::En),
+            "ja" => Some(Lang::Ja),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `ASK_REASON_LANG` is set to a non-empty value in `env`.
+pub fn env_explicit(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env(ENV_LANG).is_some_and(|v| !v.is_empty())
+}
+
+/// `ASK_REASON_LANG` when it is set and not empty (`ja…` → Japanese, anything else → English); otherwise `saved` from
+/// `settings.json` when present; otherwise English.
+pub fn resolve_with_saved(saved: Option<Lang>, env: &dyn Fn(&str) -> Option<String>) -> Lang {
+    match env(ENV_LANG).filter(|v| !v.is_empty()) {
+        Some(v) => Lang::from_code(&v),
+        None => saved.unwrap_or(Lang::En),
+    }
 }
 
 /// `ASK_REASON_LANG` when it is set and not empty (`ja…` → Japanese, anything else → English); otherwise English.
 pub fn resolve(env: &dyn Fn(&str) -> Option<String>) -> Lang {
-    match env(ENV_LANG).filter(|v| !v.is_empty()) {
-        Some(v) => Lang::from_code(&v),
-        None => Lang::En,
-    }
+    resolve_with_saved(None, env)
 }
 
 #[cfg(test)]
