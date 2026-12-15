@@ -21,6 +21,10 @@ ask-reason は、エージェントの理由と呼び出しの事実を先に見
 
 上から順に:
 
+- **ヘッダー帯**: 求めることの種類を示すアイコン・**`ask-reason` バッジ** (テストモード時は **`TEST` バッジ** も並ぶ)・
+  見出し・時刻・右端の開閉トグル (`▾` / `▸`)。ヘッダー帯をクリックすると、横幅を変えずに小さなカード
+  (アイコン・バッジ・理由の 1 行要約・待つ窓では下端の 4 px 残り時間バー) へアコーディオン折りたたみでき、もう一度クリックで
+  再展開できます。誤操作を防ぐため、折りたたみ中はボタンを隠します。
 - **理由**。いちばん大きな字です。見出しに出どころを書きます: コマンドと一緒に渡した理由か、tool の呼び出しの説明
   (「理由 (Bash の説明から)」) か、Antigravity の要約か。理由が無ければ「理由なし」です。
 - **求めること**。規則の文 (例「管理者の権限 (UAC) を求めます。画面が暗くなり、確認の画面が出ます。」) と、その画面が
@@ -42,7 +46,8 @@ ask-reason は、エージェントの理由と呼び出しの事実を先に見
 画面の高さが足りなければその左の列に並びます。
 
 何も描かれない字や、字の向きを変える字 (U+202E など) は、その番号 (`<U+202E>`) で出します。理由やコマンドが別のものに
-読めないようにするためです。色は Windows のアプリのモード (暗い・明るい) に合わせます。言語は英語で、`ASK_REASON_LANG=ja`
+読めないようにするためです。色は Windows のアプリのモード (暗い・明るい) に合わせ、既定では温かみのあるアンバー / ゴールド系
+(`amber`。青基調の `op-reason` と見分けやすい) を使い、`ask-reason color` で細かく変えられます。言語は英語で、`ASK_REASON_LANG=ja`
 なら日本語です。
 
 規則によっては、ウィンドウの代わりに**トースト** (画面の左上に 4 秒出る小さなカード) を出します。
@@ -383,6 +388,62 @@ ask-reason sound test synth-ask               # プリセットや WAV ファイ
 3. `%LOCALAPPDATA%\ask-reason\settings.json`
 4. 既定 (`crystal-ask`)
 
+## ウィンドウのカラー設定とテストモード
+
+通常時のウィンドウは既定でアンバー / ゴールド系の **`amber`** プリセットを使います (Dark / Light は Windows のアプリモードに
+追従し、Windows 11 ではタイトルバーの色も `header_bg` に合わせます)。テストモード時は既定でマゼンタ / パープル系の
+**`test`** プリセットを使います。
+
+op-reason と共通の 6 種の内蔵プリセットと `default` を選べます:
+
+- `default` (通常時は `amber`、テスト時は `test`)
+- `amber`・`blue`・`teal`・`purple`・`slate`・`test`
+
+さらに `normal` / `test` × `dark` / `light` ごとに 11 ロール (`#RRGGBB` 形式、小文字に正規化して保存) を個別に上書きできます:
+`background`・`header_bg`・`surface`・`border`・`accent`・`text`・`secondary`・`code_bg`・`band_bg`・`caution`・`critical`。
+`accent` や `caution` 上の文字色は相対輝度から白・黒のコントラストが高い方を自動選択します。
+
+```sh
+ask-reason color                                         # 今のプリセットと各ロールの実効色を出す
+ask-reason color get --mode normal --theme dark          # モードや外観を絞って出す
+ask-reason color list                                    # プリセットと 11 ロールを一覧する
+ask-reason color set normal preset teal                  # 通常時のプリセットを変える
+ask-reason color set normal dark header_bg '#2e2214'     # ロールを 1 つ上書きする
+ask-reason color set normal dark header_bg default       # そのロールをプリセット既定へ戻す
+ask-reason color reset                                   # 通常時・テスト時とも既定へ戻す
+ask-reason color reset test                              # テスト時だけ既定へ戻す
+ask-reason color preview                                 # 通常時のプレビューウィンドウを開く (15 秒または閉じるまで)
+ask-reason color preview --test                          # テスト時のプレビューウィンドウを開く (初期折りたたみ)
+```
+
+設定は通知音と同じ `%LOCALAPPDATA%\ask-reason\settings.json` に保存します。WSL から `ask-reason color` (`list` 以外) を打つと
+`ask-reason.exe` へ引き継ぎます:
+
+```json
+{
+  "v": 1,
+  "sound": "crystal-ask",
+  "colors": {
+    "normal": {
+      "preset": "default",
+      "dark": { "header_bg": "#302517" },
+      "light": { "accent": "#a84b06" }
+    },
+    "test": {
+      "preset": "default"
+    }
+  }
+}
+```
+
+### テストモード (`ASK_REASON_TEST_WINDOW=1`)
+
+自動テストや動作確認で画面占有を抑えたいときは `ASK_REASON_TEST_WINDOW=1` (または `ask-reason show --test-window`) を使います:
+
+- ウィンドウは**折りたたまれた状態** (高さ約 64〜70 DIP の小さなカード) で開きます。ヘッダー帯をクリックすれば展開・再折りたたみできます。
+- キャプションの先頭に `[TEST] ask-reason — ` が付き、**`TEST`** バッジ・破線枠・`colors.test` パレットで通常時と一目で区別できます。
+- テスト実行時は `ASK_REASON_SOUND=off` を併用すると通知音も無音にできます。WSL からも `ASK_REASON_TEST_WINDOW` は自動で引き継がれます。
+
 ## `run`・`show`・`close`
 
 ```sh
@@ -413,6 +474,7 @@ ask-reason close --id "$id"
 | `--command <文>` (show) | 見せるコマンド |
 | `--id <id>` (show) | ウィンドウの id (既定: 新しく作る) |
 | `--agent <名前>`・`--pid <pid>`・`--session <id>`・`--cwd <dir>` (show) | 誰が・どこで求めるか。その process が終わるとウィンドウは閉じる |
+| `--test-window` (show) | テストモードで開く (初期折りたたみ・`[TEST]` バッジ・`colors.test` パレット) |
 
 ## 記録
 
@@ -433,9 +495,9 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 | コード | 意味 |
 | --- | --- |
 | コマンドのもの | `run`: コマンドが動いた |
-| 0 | `show`・`close`・`sound`・`hook` が済んだ (hook は断るときも 0 で、答えの JSON で断る) |
-| 1 | ウィンドウを開けなかった。`sound` の保存・再生に失敗した。引数の誤った `hook` (2 は使わない) |
-| 2 | 引数の誤り・規則のファイル (`rules`) や設定ファイル (`sound`) の誤り |
+| 0 | `show`・`close`・`sound`・`color`・`hook` が済んだ (hook は断るときも 0 で、答えの JSON で断る) |
+| 1 | ウィンドウを開けなかった。`sound` や `color` の保存・実行に失敗した。引数の誤った `hook` (2 は使わない) |
+| 2 | 引数の誤り・規則のファイル (`rules`) や設定ファイル (`sound`・`color`) の誤り |
 | 3 | `run --wait`・`show --wait` で「やめる」・時間切れ |
 | 126 | `run`: コマンドは見つかったが起動できない |
 | 127 | コマンドか、(WSL からの) `ask-reason.exe` が見つからない |
@@ -448,6 +510,7 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 | `ASK_REASON_LANG` | `en` (既定) か `ja` |
 | `ASK_REASON_RULES` | 規則のファイルのパス |
 | `ASK_REASON_SOUND` | 通知音 (`default`・`off`・プリセット名・Windows の `.wav` 絶対パス) |
+| `ASK_REASON_TEST_WINDOW` | `1` にするとテストモードで開く (初期折りたたみ・`[TEST]` バッジ・`colors.test` パレット) |
 | `ASK_REASON_EXE` | WSL: `ask-reason.exe` のパス (既定: `PATH` から探す) |
 
 ## 止められないもの

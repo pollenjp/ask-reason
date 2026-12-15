@@ -73,6 +73,7 @@ mod tests {
                 command: "gsudo x".into(),
                 command_chars: 7,
                 sound: None,
+                test_window: false,
             },
             watch: Some(Pid {
                 pid: 42,

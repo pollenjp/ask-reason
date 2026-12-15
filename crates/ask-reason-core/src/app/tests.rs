@@ -1000,6 +1000,17 @@ fn wrong_arguments_exit_2() {
         vec!["sound", "set"],
         vec!["sound", "set", "a", "b"],
         vec!["sound", "test", "a", "b"],
+        vec!["color", "unknown"],
+        vec!["color", "list", "extra"],
+        vec!["color", "get", "--mode", "nope"],
+        vec!["color", "get", "--theme", "sepia"],
+        vec!["color", "set"],
+        vec!["color", "set", "bad", "preset", "amber"],
+        vec!["color", "set", "normal", "preset", "neon"],
+        vec!["color", "set", "normal", "dark", "nope", "#112233"],
+        vec!["color", "set", "normal", "dark", "accent", "112233"],
+        vec!["color", "reset", "nope"],
+        vec!["color", "preview", "--nope"],
     ] {
         assert_eq!(cli(&p, &args, "").0, 2, "{args:?}");
     }
@@ -1254,6 +1265,181 @@ fn sound_get_set_test_report_unsupported_on_plain_linux() {
         vec!["sound", "get"],
         vec!["sound", "set", "off"],
         vec!["sound", "test"],
+    ] {
+        let (code, _, err) = cli(&p, &args, "");
+        assert_eq!(code, 1, "{args:?}");
+        assert!(err.contains("Windows and from WSL"), "{err}");
+    }
+}
+
+#[test]
+fn color_list_works_everywhere_in_en_and_ja() {
+    let p = Fake::new(Os::Linux);
+    let (code, out, err) = cli(&p, &["color", "list"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    for word in [
+        "default",
+        "amber",
+        "blue",
+        "teal",
+        "purple",
+        "slate",
+        "test",
+        "background",
+        "header_bg",
+        "surface",
+        "border",
+        "accent",
+        "text",
+        "secondary",
+        "code_bg",
+        "band_bg",
+        "caution",
+        "critical",
+    ] {
+        assert!(out.contains(word), "missing {word} in:\n{out}");
+    }
+    let ja = Fake::new(Os::Linux).with_env("ASK_REASON_LANG", "ja");
+    let (code, out, _) = cli(&ja, &["color", "list"], "");
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("プリセット:") && out.contains("ロール (11 種):"),
+        "{out}"
+    );
+}
+
+#[test]
+fn color_get_set_reset_and_preview_on_windows() {
+    let p = Fake::new(Os::Windows);
+    // Initial state: no settings.json, defaults shown
+    let (code, out, err) = cli(&p, &["color"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("(not found)"), "{out}");
+    assert!(out.contains("[normal] preset: default (amber)"), "{out}");
+    assert!(out.contains("[test] preset: default (test)"), "{out}");
+
+    // Filter by mode and theme
+    let (code, out, err) = cli(
+        &p,
+        &["color", "get", "--mode", "normal", "--theme", "dark"],
+        "",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("[normal]"), "{out}");
+    assert!(!out.contains("[test]"), "{out}");
+    assert!(out.contains("dark:") && !out.contains("light:"), "{out}");
+
+    // Set sound first to verify coexistence
+    assert_eq!(cli(&p, &["sound", "set", "marimba-ask"], "").0, 0);
+
+    // Set normal preset and role override (case-insensitive hex normalized to lowercase)
+    let (code, out, err) = cli(&p, &["color", "set", "normal", "preset", "teal"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("Color (normal) preset: teal"), "{out}");
+
+    let (code, out, err) = cli(
+        &p,
+        &["color", "set", "normal", "dark", "header_bg", "#1A2B3C"],
+        "",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("header_bg = #1a2b3c"), "{out}");
+
+    let (code, out, _) = cli(
+        &p,
+        &["color", "set", "test", "light", "accent", "#CC11DD"],
+        "",
+    );
+    assert_eq!(code, 0);
+    assert!(out.contains("accent = #cc11dd"), "{out}");
+
+    // Verify settings.json contains both sound and normalized colors
+    let settings_file = p.dir.join("local").join("ask-reason").join("settings.json");
+    let raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    assert_eq!(raw["v"], 1);
+    assert_eq!(raw["sound"], "marimba-ask");
+    assert_eq!(raw["colors"]["normal"]["preset"], "teal");
+    assert_eq!(raw["colors"]["normal"]["dark"]["header_bg"], "#1a2b3c");
+    assert_eq!(raw["colors"]["test"]["light"]["accent"], "#cc11dd");
+
+    // color get marks custom overrides
+    let (code, out, _) = cli(
+        &p,
+        &["color", "get", "--mode", "normal", "--theme", "dark"],
+        "",
+    );
+    assert_eq!(code, 0);
+    assert!(out.contains("header_bg   #1a2b3c  (custom)"), "{out}");
+
+    // Restoring single role to default removes that override
+    let (code, out, _) = cli(
+        &p,
+        &["color", "set", "normal", "dark", "header_bg", "default"],
+        "",
+    );
+    assert_eq!(code, 0);
+    assert!(out.contains("header_bg = default"), "{out}");
+
+    // Resetting test leaves normal intact
+    let (code, _, _) = cli(&p, &["color", "reset", "test"], "");
+    assert_eq!(code, 0);
+    let raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    assert_eq!(raw["colors"]["normal"]["preset"], "teal");
+    assert!(raw["colors"].get("test").is_none());
+
+    // Resetting all removes "colors" while preserving "sound"
+    let (code, _, _) = cli(&p, &["color", "reset"], "");
+    assert_eq!(code, 0);
+    let raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    assert_eq!(raw["sound"], "marimba-ask");
+    assert!(raw.get("colors").is_none());
+
+    // Preview normal and test
+    let (code, out, err) = cli(&p, &["color", "preview"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(!out.trim().is_empty());
+    assert!(!p.last().test_window);
+    assert_eq!(p.last().sound.as_deref(), Some("off"));
+
+    let (code, out, err) = cli(&p, &["color", "preview", "--test"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(!out.trim().is_empty());
+    assert!(p.last().test_window);
+}
+
+#[test]
+fn test_window_env_and_flag_set_request_field() {
+    let p = Fake::new(Os::Windows);
+    assert_eq!(cli(&p, &["show", "--reason", "r"], "").0, 0);
+    assert!(!p.last().test_window);
+
+    assert_eq!(
+        cli(&p, &["show", "--test-window", "--reason", "r"], "").0,
+        0
+    );
+    assert!(p.last().test_window);
+
+    let env_p = Fake::new(Os::Windows).with_env("ASK_REASON_TEST_WINDOW", "1");
+    assert_eq!(cli(&env_p, &["show", "--reason", "r"], "").0, 0);
+    assert!(env_p.last().test_window);
+
+    let env_off = Fake::new(Os::Windows).with_env("ASK_REASON_TEST_WINDOW", "0");
+    assert_eq!(cli(&env_off, &["show", "--reason", "r"], "").0, 0);
+    assert!(!env_off.last().test_window);
+}
+
+#[test]
+fn color_commands_report_unsupported_on_plain_linux() {
+    let p = Fake::new(Os::Linux);
+    for args in [
+        vec!["color"],
+        vec!["color", "get"],
+        vec!["color", "set", "normal", "preset", "blue"],
+        vec!["color", "reset"],
+        vec!["color", "preview"],
     ] {
         let (code, _, err) = cli(&p, &args, "");
         assert_eq!(code, 1, "{args:?}");

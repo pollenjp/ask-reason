@@ -17,7 +17,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::theme::{self, Rgb, Theme};
+use crate::theme::{Rgb, Theme};
 
 /// Windows' app mode now (`AppsUseLightTheme`; light when it cannot be read).
 pub fn current() -> Theme {
@@ -43,9 +43,10 @@ pub fn colorref(c: Rgb) -> COLORREF {
     COLORREF(u32::from(c.0) | (u32::from(c.1) << 8) | (u32::from(c.2) << 16))
 }
 
-/// Puts the frame of `hwnd` in the look of `theme`: [`caption`], without its text and icon. Failures are ignored.
-pub fn frame(hwnd: HWND, theme: Theme) {
-    caption(hwnd, theme);
+/// Puts the frame of `hwnd` in the look of `theme`: [`caption`] with `caption_bg`, without its text and icon.
+/// Failures are ignored.
+pub fn frame(hwnd: HWND, theme: Theme, caption_bg: Rgb) {
+    caption(hwnd, theme, caption_bg);
     let options = WTA_OPTIONS {
         dwFlags: WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON,
         dwMask: WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON,
@@ -61,11 +62,11 @@ pub fn frame(hwnd: HWND, theme: Theme) {
     }
 }
 
-/// The caption of `hwnd` in the look of `theme`: dark in the dark look, the window's background color (Windows 11),
-/// round corners. Failures are ignored.
-pub fn caption(hwnd: HWND, theme: Theme) {
+/// The caption of `hwnd` in the look of `theme`: dark in the dark look, `caption_bg` (Windows 11), round corners.
+/// Failures are ignored.
+pub fn caption(hwnd: HWND, theme: Theme, caption_bg: Rgb) {
     let dark = BOOL::from(theme == Theme::Dark);
-    let caption = colorref(theme::palette(theme).background);
+    let caption = colorref(caption_bg);
     let corners = DWMWCP_ROUND;
     // SAFETY: each value lives across its call, with its size.
     unsafe {

@@ -212,6 +212,13 @@ pub struct Request {
     /// Optional sound override carried with the request (from the rule's `"sound"` field or `ASK_REASON_SOUND`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
+    /// Whether the window opens in test mode (collapsed initially, `[TEST]` badge, `colors.test` palette).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub test_window: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Request {
@@ -288,6 +295,7 @@ mod tests {
             command: "gh auth login".into(),
             command_chars: 13,
             sound: None,
+            test_window: false,
         }
     }
 

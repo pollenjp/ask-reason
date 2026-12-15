@@ -45,7 +45,7 @@ use super::events::Events;
 use super::window::{color, format, locale, pump};
 use super::{screen, stack, wintheme};
 use crate::placement::{self, Corner};
-use crate::theme::{self, Theme};
+use crate::theme::{self, ColorMode, ColorSettings, Theme};
 
 pub const CLASS_NAME: PCWSTR = w!("ask-reason-toast");
 const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
@@ -75,6 +75,8 @@ struct State {
     lines: [IDWriteTextLayout; 3],
     kind: Kind,
     theme: Theme,
+    colors: ColorSettings,
+    test_mode: bool,
     dpi: u32,
     since: Instant,
 }
@@ -138,7 +140,12 @@ impl State {
             self.target = None;
             return Ok(());
         }
-        let p = theme::palette(self.theme);
+        let mode = if self.test_mode {
+            ColorMode::Test
+        } else {
+            ColorMode::Normal
+        };
+        let p = theme::resolve_palette(&self.colors, mode, self.theme);
         let mark = match self.kind {
             Kind::Uac => p.caution,
             Kind::Other => p.secondary,
@@ -251,12 +258,22 @@ pub fn run(req: &Request, ev: &Events) -> Result<()> {
         let screen = screen::of_foreground();
         let dpi = screen.dpi;
         let theme = wintheme::current();
+        let colors = theme::load_settings();
+        let test_mode = req.test_window;
+        let mode = if test_mode {
+            ColorMode::Test
+        } else {
+            ColorMode::Normal
+        };
+        let caption_bg = theme::resolve_palette(&colors, mode, theme).surface;
         let state = Box::into_raw(Box::new(State {
             d2d,
             target: None,
             lines,
             kind: req.kind,
             theme,
+            colors,
+            test_mode,
             dpi,
             since: Instant::now(),
         }));
@@ -300,7 +317,7 @@ pub fn run(req: &Request, ev: &Events) -> Result<()> {
             }
         };
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), ALPHA, LWA_ALPHA);
-        wintheme::caption(hwnd, theme);
+        wintheme::caption(hwnd, theme, caption_bg);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(
             hwnd,

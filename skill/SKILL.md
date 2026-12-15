@@ -61,4 +61,4 @@ $env:ASK_REASON = 'restart the print spooler that hangs the build'; gsudo Restar
   such a screen come some other way (another tool, a script) to get around the window.
 - Secrets in commands (`--password`, `--token`, `name=value`) are masked in the window and the log, but keep them off
   command lines anyway.
-- `ask-reason rules` lists the rules in effect; `ask-reason log` shows the calls of the last day; `ask-reason sound` manages the window notification sound.
+- `ask-reason rules` lists the rules in effect; `ask-reason log` shows the calls of the last day; `ask-reason sound` manages the window notification sound; `ask-reason color` manages window color presets and role overrides.

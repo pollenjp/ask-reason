@@ -28,6 +28,9 @@ fi
 if [ "$1" = sound ]; then
   printf 'win-sound:%s\n' "$*"
 fi
+if [ "$1" = color ]; then
+  printf 'win-color:%s\n' "$*"
+fi
 exit 0
 "#;
 
@@ -315,6 +318,55 @@ fn sound_on_wsl_delegates_to_exe_and_list_runs_locally() {
     let o = b.run(
         true,
         &["sound", "get"],
+        "",
+        &[("ASK_REASON_EXE", "/nonexistent/ask-reason.exe")],
+    );
+    assert_eq!(o.status.code(), Some(127));
+    assert!(text(&o.stderr).contains("ask-reason.exe was not found"));
+}
+
+#[test]
+fn color_and_test_window_on_wsl_delegate_to_exe() {
+    let b = Box::new("color");
+    // `color list` runs locally without calling ask-reason.exe
+    let o = b.run(true, &["color", "list"], "", &[]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = text(&o.stdout);
+    assert!(out.contains("amber") && out.contains("header_bg"), "{out}");
+    assert_eq!(b.fake_log(), "");
+
+    // `color set` / `color get` / `color reset` / `color preview` delegate to ask-reason.exe
+    let o = b.run(
+        true,
+        &["color", "set", "normal", "preset", "teal"],
+        "",
+        &[("ASK_REASON_TEST_WINDOW", "1")],
+    );
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(text(&o.stdout), "win-color:color set normal preset teal\n");
+    let log = b.fake_log();
+    assert!(log.contains("args: color set normal preset teal"), "{log}");
+    assert!(log.contains("wslenv: ASK_REASON_TEST_WINDOW/u"), "{log}");
+
+    // `show` on WSL forwards ASK_REASON_TEST_WINDOW in both the payload and WSLENV
+    let o = b.run(
+        true,
+        &["show", "--reason", "r"],
+        "",
+        &[("ASK_REASON_TEST_WINDOW", "1")],
+    );
+    assert_eq!(o.status.code(), Some(0));
+    let log = b.fake_log();
+    assert!(log.contains(r#""test_window":true"#), "{log}");
+    assert!(
+        log.contains("ASK_REASON_PAYLOAD/u:ASK_REASON_TEST_WINDOW/u"),
+        "{log}"
+    );
+
+    // Missing ask-reason.exe on WSL exits 127
+    let o = b.run(
+        true,
+        &["color", "get"],
         "",
         &[("ASK_REASON_EXE", "/nonexistent/ask-reason.exe")],
     );

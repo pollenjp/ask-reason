@@ -28,12 +28,17 @@ pub struct Chip {
 /// Everything the window shows, top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
-    /// The window's text (not drawn; read by screen readers and tools).
+    /// The window's text (read by screen readers and tools).
     pub window_title: String,
+    /// The app badge text (`ask-reason`).
     pub title: String,
+    /// The heading next to the app badge in the header strip.
+    pub header_title: String,
     pub subtitle: String,
     pub time: String,
     pub kind: Kind,
+    /// Whether this window is shown in test mode (`[TEST]` badge, collapsed initially, test palette).
+    pub test_mode: bool,
     pub reason_label: String,
     /// `None`: no reason was given ([`View::no_reason`] stands in its place).
     pub reason: Option<String>,
@@ -180,17 +185,35 @@ pub fn window(req: &Request, lang: Lang, answered: bool) -> View {
         Lang::Ja => format!("全体で {} 字 (途中まで)", req.command_chars),
     });
     let waiting = req.wait && !answered;
-    let window_title = format!(
-        "ask-reason: {} — {}",
-        if ask.is_empty() { "?" } else { ask.as_str() },
-        reason.as_deref().unwrap_or(no_reason.as_str())
-    );
+    let header_title = if ask.is_empty() {
+        subtitle.clone()
+    } else {
+        ask.clone()
+    };
+    let title_prefix = if req.test_window {
+        "[TEST] ask-reason — "
+    } else {
+        "ask-reason — "
+    };
+    let window_title = if ask.is_empty() {
+        format!(
+            "{title_prefix}{}",
+            reason.as_deref().unwrap_or(no_reason.as_str())
+        )
+    } else {
+        format!(
+            "{title_prefix}{ask} — {}",
+            reason.as_deref().unwrap_or(no_reason.as_str())
+        )
+    };
     View {
         window_title: text::clip(&window_title, 200, "…"),
         title: "ask-reason".to_owned(),
+        header_title,
         subtitle,
         time: line(&req.time),
         kind: req.kind,
+        test_mode: req.test_window,
         reason_label: reason_label(req.reason_source, lang).to_owned(),
         reason,
         no_reason,
@@ -305,6 +328,7 @@ mod tests {
             command: "gsudo net stop spooler".into(),
             command_chars: 22,
             sound: None,
+            test_window: false,
         }
     }
 
@@ -357,7 +381,18 @@ mod tests {
         );
         assert_eq!(
             v.window_title,
-            "ask-reason: Administrator rights (UAC). — restart the print spooler"
+            "ask-reason — Administrator rights (UAC). — restart the print spooler"
+        );
+        assert_eq!(v.header_title, "Administrator rights (UAC).");
+        assert!(!v.test_mode);
+
+        let mut tr = req();
+        tr.test_window = true;
+        let tv = window(&tr, Lang::En, false);
+        assert!(tv.test_mode);
+        assert_eq!(
+            tv.window_title,
+            "[TEST] ask-reason — Administrator rights (UAC). — restart the print spooler"
         );
     }
 

@@ -21,6 +21,11 @@ ask-reason puts the agent's reason and the facts of the call in front of you fir
 
 From top to bottom:
 
+- **The header strip**: an icon for what is asked, the **`ask-reason` badge** (plus a **`TEST` badge** in test mode),
+  the heading, the time, and a collapse/expand toggle (`▾` / `▸`). Clicking anywhere on the header strip folds the
+  window into a compact card showing only the icon, badges, a one-line summary of the reason, and (while waiting) a
+  thin 4 px countdown bar along the bottom; clicking again expands it. Buttons are hidden while collapsed so they
+  cannot be clicked by mistake.
 - **The reason**, the largest text. Its label says where it came from: given with the command, or taken from the
   description of the tool call ("Reason (from the Bash description)") or from Antigravity's summary. Without one:
   "No reason given".
@@ -44,7 +49,8 @@ new one goes under the ones there, or into a column to their left when the scree
 
 Characters that are drawn as nothing or change the direction of text (U+202E and others) are shown as their code
 points (`<U+202E>`), so that a reason or a command cannot read as something else. The colors follow Windows' app mode
-(dark or light); the language is English unless `ASK_REASON_LANG=ja`.
+(dark or light), using a warm amber/gold palette by default (`amber`, distinct from `op-reason`'s blue) that you can
+customize with `ask-reason color`; the language is English unless `ASK_REASON_LANG=ja`.
 
 A rule can show a **toast** instead: a small card at the top left for four seconds.
 
@@ -389,6 +395,65 @@ Priority order (first match wins):
 3. `%LOCALAPPDATA%\ask-reason\settings.json`
 4. The built-in default (`crystal-ask`)
 
+## Window colors and test mode
+
+Normal windows use the warm amber/gold **`amber`** preset by default (both dark and light looks follow Windows' app
+mode, and Windows 11 matches the caption color to `header_bg`). Test-mode windows use a distinct magenta/purple
+**`test`** preset by default.
+
+Six concrete presets are built in (shared with op-reason), plus `default`:
+
+- `default` (resolves to `amber` for normal windows, `test` for test-mode windows)
+- `amber`, `blue`, `teal`, `purple`, `slate`, `test`
+
+You can also override any of the 11 color roles (`#RRGGBB`, normalized to lowercase) separately for `normal`/`test` and
+`dark`/`light`: `background`, `header_bg`, `surface`, `border`, `accent`, `text`, `secondary`, `code_bg`, `band_bg`,
+`caution`, `critical`. Text on `accent` and `caution` automatically switches between black and white for contrast.
+
+```sh
+ask-reason color                                         # show current presets and effective colors
+ask-reason color get --mode normal --theme dark          # filter by mode and/or theme
+ask-reason color list                                    # list presets and the 11 roles
+ask-reason color set normal preset teal                  # switch the normal preset
+ask-reason color set normal dark header_bg '#2e2214'     # override one role
+ask-reason color set normal dark header_bg default       # restore one role to its preset
+ask-reason color reset                                   # reset both normal and test to defaults
+ask-reason color reset test                              # reset test mode only
+ask-reason color preview                                 # open a normal preview window (15 s or until closed)
+ask-reason color preview --test                          # open a test-mode preview window (collapsed initially)
+```
+
+Color settings live in the same `%LOCALAPPDATA%\ask-reason\settings.json` file alongside `"sound"`, and WSL delegates
+`ask-reason color` (except `list`) to `ask-reason.exe`:
+
+```json
+{
+  "v": 1,
+  "sound": "crystal-ask",
+  "colors": {
+    "normal": {
+      "preset": "default",
+      "dark": { "header_bg": "#302517" },
+      "light": { "accent": "#a84b06" }
+    },
+    "test": {
+      "preset": "default"
+    }
+  }
+}
+```
+
+### Test mode (`ASK_REASON_TEST_WINDOW=1`)
+
+Set `ASK_REASON_TEST_WINDOW=1` (or pass `ask-reason show --test-window`) when running automated tests or trying
+windows without covering the screen:
+
+- The window opens **collapsed** as a compact card (~64–70 DIP tall); click its header strip to expand or fold again.
+- The caption is prefixed with `[TEST] ask-reason — `, a **`TEST`** badge and a dashed border are drawn, and the
+  `colors.test` palette is used.
+- Combine with `ASK_REASON_SOUND=off` to silence notifications during test runs. On WSL, `ASK_REASON_TEST_WINDOW` is
+  forwarded to `ask-reason.exe` automatically.
+
 ## `run`, `show` and `close`
 
 ```sh
@@ -420,6 +485,7 @@ window could open). Options:
 | `--command <text>` (show) | the command to show |
 | `--id <id>` (show) | the window's id (default: a new one) |
 | `--agent <name>`, `--pid <pid>`, `--session <id>`, `--cwd <dir>` (show) | who asks and where; the window closes when that process ends |
+| `--test-window` (show) | open in test mode (collapsed initially, `[TEST]` badge, `colors.test` palette) |
 
 ## The log
 
@@ -440,9 +506,9 @@ ask-reason log --all --json # everything left, one JSON object per call
 | Code | Meaning |
 | --- | --- |
 | the command's | `run`: the command ran |
-| 0 | `show`, `close`, `sound` and `hook` are done (the hook denies with its JSON answer, not with its exit code) |
-| 1 | the window could not open; `sound` failed to save or play; `hook` with wrong arguments (never 2) |
-| 2 | wrong arguments; errors in the rules file (`rules`) or settings file (`sound`) |
+| 0 | `show`, `close`, `sound`, `color` and `hook` are done (the hook denies with its JSON answer, not with its exit code) |
+| 1 | the window could not open; `sound` or `color` failed to save or run; `hook` with wrong arguments (never 2) |
+| 2 | wrong arguments; errors in the rules file (`rules`) or settings file (`sound`, `color`) |
 | 3 | `run --wait`, `show --wait`: Stop, or no answer in time |
 | 126 | `run`: the command was found but could not start |
 | 127 | the command, or `ask-reason.exe` (from WSL), was not found |
@@ -455,6 +521,7 @@ ask-reason log --all --json # everything left, one JSON object per call
 | `ASK_REASON_LANG` | `en` (default) or `ja` |
 | `ASK_REASON_RULES` | the path of the rules file |
 | `ASK_REASON_SOUND` | notification sound (`default`, `off`, a preset name, or an absolute Windows `.wav` path) |
+| `ASK_REASON_TEST_WINDOW` | set to `1` to open windows in test mode (collapsed initially, `[TEST]` badge, `colors.test` palette) |
 | `ASK_REASON_EXE` | WSL: the path of `ask-reason.exe` (default: found in `PATH`) |
 
 ## What it does not stop

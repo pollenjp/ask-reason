@@ -327,6 +327,22 @@ pub fn parse_settings(text: &str) -> LoadedSettings {
 /// - Removes `"sound"` when `setting` is [`Setting::Default`].
 /// - Writes atomically via a temporary file in the same directory and `fs::rename`.
 pub fn save_sound(path: &Path, setting: &Setting) -> Result<(), String> {
+    update_settings_file(path, |obj| match setting {
+        Setting::Default => {
+            obj.remove("sound");
+        }
+        Setting::Sound(s) => {
+            obj.insert("sound".to_owned(), Value::String(s.as_str().to_owned()));
+        }
+    })
+}
+
+/// Atomically loads, updates, and rewrites the JSON object in `settings.json` at `path`, ensuring `"v": 1` and
+/// preserving unknown fields.
+pub(crate) fn update_settings_file(
+    path: &Path,
+    edit: impl FnOnce(&mut Map<String, Value>),
+) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("settings path has no parent directory: {}", path.display()))?;
@@ -356,14 +372,7 @@ pub fn save_sound(path: &Path, setting: &Setting) -> Result<(), String> {
     };
 
     obj.insert("v".to_owned(), Value::from(SETTINGS_VERSION));
-    match setting {
-        Setting::Default => {
-            obj.remove("sound");
-        }
-        Setting::Sound(s) => {
-            obj.insert("sound".to_owned(), Value::String(s.as_str().to_owned()));
-        }
-    }
+    edit(&mut obj);
 
     let mut body = serde_json::to_string_pretty(&Value::Object(obj))
         .map_err(|e| format!("cannot serialize settings: {e}"))?;
