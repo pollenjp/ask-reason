@@ -3,6 +3,31 @@
 All notable changes to ask-reason are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.0 — 2026-12-16
+
+- **Custom notification sounds.** `ask-reason.exe` embeds eight PCM WAV presets (`crystal-ask` by default,
+  `crystal-op`, `marimba-ask`, `marimba-op`, `synth-ask`, `synth-op`, `minimal-ask`, `minimal-op`) and plays them
+  asynchronously when a window opens (toasts remain silent). Configure the sound per rule in `rules.json` (`"sound"`),
+  via `ASK_REASON_SOUND`, or in `%LOCALAPPDATA%\ask-reason\settings.json` (shared with WSL), and manage it with
+  `ask-reason sound` (`get`, `set`, `list`, `test`; WSL delegates to `ask-reason.exe`).
+- **Accordion collapse, warm amber default palette, and color customization.** Clicking a window's header strip folds
+  it into a compact card (hiding buttons and keeping the 4 px countdown bar while waiting) and expands it again without
+  stealing focus. The default palette is now warm amber/gold (`amber`, dark and light, with Windows 11 DWM caption
+  color synced to `header_bg`), and all 11 color roles can be customized per mode (`normal` / `test`) and theme
+  (`dark` / `light`) across six WCAG AA presets (`amber`, `blue`, `teal`, `purple`, `slate`, `test`) via
+  `settings.json` or `ask-reason color` (`get`, `set`, `reset`, `list`, `preview`).
+- **Test mode for windows.** `ASK_REASON_TEST_WINDOW=1` (also forwarded from WSL) and `ask-reason show --test-window`
+  open windows initially collapsed with a `[TEST]` caption prefix, `TEST` badge, dashed border, and the `colors.test`
+  palette.
+- **Windows settings GUI and Start Menu shortcut.** A native Win32 settings window (dark/light theme tracking,
+  per-monitor DPI awareness, English/Japanese language switching saved to `settings.json`, and single-instance
+  foregrounding) opens via `ask-reason settings` (including from WSL), double-clicking `ask-reason.exe` outside a
+  terminal, or the Start Menu shortcut. `ask-reason-windows.msi` adds the `StartMenuShortcut` feature (on by default).
+- **Silent Windows notifications (WinRT Toast).** Opening a window posts a silent WinRT Toast notification that clears
+  automatically when the window closes (or stays in the Windows Notification Center if a waiting window times out).
+  Configure it in `settings.json` (`"win_notify"`) or via `ASK_REASON_WIN_NOTIFY`; notifications are always suppressed
+  in test mode.
+
 ## 0.2.0 — 2026-12-14
 
 - **An installer for Windows**, `ask-reason-windows.msi`, next to `ask-reason-windows.zip` in each release. It installs
