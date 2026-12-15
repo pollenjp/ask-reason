@@ -304,6 +304,7 @@ mod tests {
             },
             command: "gsudo net stop spooler".into(),
             command_chars: 22,
+            sound: None,
         }
     }
 

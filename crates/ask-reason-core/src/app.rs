@@ -15,6 +15,7 @@ use crate::request::{
 };
 use crate::rules::{self, Os, Rule, Rules};
 use crate::shell::{self, Invocation, program_name};
+use crate::sound::{self, Preset, Setting, Sound, SoundSource};
 use crate::{logview, mask, place, reason, retry, text, time};
 
 /// The guide for agents (`ask-reason --skill`).
@@ -122,6 +123,18 @@ pub trait Platform {
     fn close(&self, id: &str);
     /// Runs a command with this process's standard streams, and returns how it ended.
     fn run(&self, argv: &[String]) -> Ran;
+    /// Plays `sound` synchronously (for `ask-reason sound test`).
+    fn play_sound(&self, sound: &Sound) -> Result<(), String>;
+    /// On WSL: delegates `ask-reason sound <args>` to `ask-reason.exe` on Windows so settings and playback use the
+    /// Windows side. Returns `None` when handled locally.
+    fn sound_remote(
+        &self,
+        _args: &[String],
+        _out: &mut dyn Write,
+        _err: &mut dyn Write,
+    ) -> Option<i32> {
+        None
+    }
 }
 
 /// Runs the command line `args` (without the program's name). Returns the exit code.
@@ -157,6 +170,7 @@ pub fn main(
         Some("hook") => hook_cmd(rest, p, lang, stdin, out, err),
         Some("rules") => rules_cmd(rest, p, lang, out, err),
         Some("log") => logview::run(rest, state_dir(p).as_deref(), p.epoch(), lang, out, err),
+        Some("sound") => sound_cmd(rest, p, lang, out, err),
         Some(other) => {
             let _ = writeln!(err, "{PREFIX}unknown command: {other}");
             let _ = err.write_all(messages::usage(lang).as_bytes());
@@ -378,6 +392,7 @@ struct Asking {
     where_: Both,
     wait: bool,
     display: Display,
+    sound: Option<Setting>,
 }
 
 fn asking(rule: Option<&Rule>, o: &Opts) -> Asking {
@@ -400,6 +415,7 @@ fn asking(rule: Option<&Rule>, o: &Opts) -> Asking {
         } else {
             rule.map_or(Display::Window, |r| r.display)
         },
+        sound: rule.and_then(|r| r.sound.clone()),
     }
 }
 
@@ -418,6 +434,10 @@ fn request_of(
     command: &str,
 ) -> Request {
     let shown = text::command_lines(command);
+    let sound = a.sound.map(|s| s.as_str().to_owned()).or_else(|| {
+        p.env(sound::ENV_SOUND)
+            .filter(|v| !v.is_empty() && Setting::parse(v).is_ok())
+    });
     Request {
         v: request::VERSION,
         id,
@@ -439,6 +459,7 @@ fn request_of(
         place,
         command: text::clip(&shown, text::COMMAND_MAX, "…"),
         command_chars: text::chars(&shown),
+        sound,
     }
 }
 
@@ -950,6 +971,7 @@ fn hook_request(
         where_: rule.where_text(),
         wait: rule.wait,
         display: rule.display,
+        sound: rule.sound.clone(),
     };
     let caller = Caller {
         agent: call.agent.agent(),
@@ -1257,6 +1279,235 @@ fn rules_cmd(
         let _ = writeln!(out, "  {e}");
     }
     EXIT_USAGE
+}
+
+fn sound_usage_error(lang: Lang, err: &mut dyn Write, msg: &str) -> i32 {
+    let _ = writeln!(err, "{PREFIX}{msg}");
+    let _ = err.write_all(messages::sound_usage(lang).as_bytes());
+    EXIT_USAGE
+}
+
+fn sound_cmd(
+    args: &[String],
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("-h" | "--help" | "help") if args.len() == 1 => {
+            let _ = out.write_all(messages::sound_usage(lang).as_bytes());
+            return 0;
+        }
+        Some("list") => {
+            if args.len() != 1 {
+                return sound_usage_error(lang, err, "sound list takes no arguments");
+            }
+            for preset in Preset::ALL {
+                if preset == sound::DEFAULT_PRESET {
+                    let mark = match lang {
+                        Lang::En => "  (default)",
+                        Lang::Ja => "  (既定)",
+                    };
+                    let _ = writeln!(out, "{}{mark}", preset.name());
+                } else {
+                    let _ = writeln!(out, "{}", preset.name());
+                }
+            }
+            return 0;
+        }
+        None | Some("get") => {
+            if args.len() > 1 {
+                return sound_usage_error(lang, err, "sound get takes no arguments");
+            }
+        }
+        Some("set") => {
+            if args.len() != 2 {
+                return sound_usage_error(lang, err, "sound set takes a single value");
+            }
+        }
+        Some("test") => {
+            if args.len() > 2 {
+                return sound_usage_error(lang, err, "sound test takes at most one value");
+            }
+        }
+        Some(other) => {
+            return sound_usage_error(lang, err, &format!("unknown sound command: {other}"));
+        }
+    }
+
+    if let Some(code) = p.sound_remote(args, out, err) {
+        return code;
+    }
+
+    if p.os() != Os::Windows {
+        let _ = writeln!(err, "{PREFIX}{}", messages::sound_unsupported(lang));
+        return 1;
+    }
+
+    let Some(path) = sound::settings_path(true, &|k| p.env(k)) else {
+        let _ = writeln!(err, "{PREFIX}LOCALAPPDATA is not set");
+        return 1;
+    };
+
+    match args.first().map(String::as_str) {
+        None | Some("get") => sound_get(&path, p, lang, out, err),
+        Some("set") => sound_set(&path, &args[1], lang, out, err),
+        Some("test") => sound_test(&path, args.get(1).map(String::as_str), p, lang, out, err),
+        _ => unreachable!(),
+    }
+}
+
+fn sound_get(
+    path: &Path,
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let loaded = sound::load_settings(path);
+    let env_raw = p.env(sound::ENV_SOUND).filter(|v| !v.is_empty());
+    let env_invalid = env_raw
+        .as_deref()
+        .and_then(|v| Setting::parse(v).err().map(|e| (v, e)));
+    let (effective, source) =
+        sound::resolve_with_source(env_raw.as_deref(), loaded.setting.as_ref());
+    let file_state = if !loaded.found && loaded.error.is_none() {
+        match lang {
+            Lang::En => " (not found)",
+            Lang::Ja => " (ありません)",
+        }
+    } else {
+        ""
+    };
+    let saved = match (&loaded.setting, &loaded.raw_sound) {
+        (Some(s), _) => s.as_str(),
+        (None, Some(raw)) => raw.as_str(),
+        (None, None) => "default",
+    };
+    let source_label = match (source, lang) {
+        (SoundSource::Env, _) => sound::ENV_SOUND,
+        (SoundSource::Settings, _) => sound::FILE,
+        (SoundSource::Default, Lang::En) => "default",
+        (SoundSource::Default, Lang::Ja) => "既定",
+    };
+    match lang {
+        Lang::En => {
+            let _ = writeln!(out, "Settings file: {}{file_state}", path.display());
+            let _ = writeln!(out, "Setting:       {saved}");
+            if let Some(v) = &env_raw {
+                let _ = writeln!(out, "Environment:   {}={v}", sound::ENV_SOUND);
+            }
+            let _ = writeln!(
+                out,
+                "Effective:     {} ({source_label})",
+                effective.as_str()
+            );
+        }
+        Lang::Ja => {
+            let _ = writeln!(out, "設定ファイル: {}{file_state}", path.display());
+            let _ = writeln!(out, "設定値:       {saved}");
+            if let Some(v) = &env_raw {
+                let _ = writeln!(out, "環境変数:     {}={v}", sound::ENV_SOUND);
+            }
+            let _ = writeln!(out, "実効値:       {} ({source_label})", effective.as_str());
+        }
+    }
+    if let Some((v, e)) = env_invalid {
+        let _ = writeln!(
+            err,
+            "{PREFIX}warning: {}={v:?} is ignored ({e})",
+            sound::ENV_SOUND
+        );
+    }
+    if let Some(e) = loaded.error {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return EXIT_USAGE;
+    }
+    0
+}
+
+fn sound_set(path: &Path, raw: &str, lang: Lang, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let setting = match Setting::parse(raw) {
+        Ok(s) => s,
+        Err(e) => return sound_usage_error(lang, err, &e),
+    };
+    if let Err(e) = sound::save_sound(path, &setting) {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    if let Setting::Sound(Sound::File(f)) = &setting
+        && !Path::new(f).is_file()
+    {
+        match lang {
+            Lang::En => {
+                let _ = writeln!(err, "{PREFIX}warning: file not found: {f}");
+            }
+            Lang::Ja => {
+                let _ = writeln!(err, "{PREFIX}注意: ファイルが見つかりません: {f}");
+            }
+        }
+    }
+    match (&setting, lang) {
+        (Setting::Default, Lang::En) => {
+            let _ = writeln!(out, "Sound: default ({})", sound::DEFAULT_PRESET.name());
+        }
+        (Setting::Default, Lang::Ja) => {
+            let _ = writeln!(out, "通知音: default ({})", sound::DEFAULT_PRESET.name());
+        }
+        (Setting::Sound(s), Lang::En) => {
+            let _ = writeln!(out, "Sound: {}", s.as_str());
+        }
+        (Setting::Sound(s), Lang::Ja) => {
+            let _ = writeln!(out, "通知音: {}", s.as_str());
+        }
+    }
+    0
+}
+
+fn sound_test(
+    path: &Path,
+    raw: Option<&str>,
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let effective = match raw {
+        Some(v) => match Setting::parse(v) {
+            Ok(s) => s.resolve(),
+            Err(e) => return sound_usage_error(lang, err, &e),
+        },
+        None => {
+            let loaded = sound::load_settings(path);
+            let env_raw = p.env(sound::ENV_SOUND);
+            sound::resolve_with_source(env_raw.as_deref(), loaded.setting.as_ref()).0
+        }
+    };
+    if effective == Sound::Off {
+        match lang {
+            Lang::En => {
+                let _ = writeln!(out, "Sound is off (nothing played).");
+            }
+            Lang::Ja => {
+                let _ = writeln!(out, "通知音は off です (再生しません)。");
+            }
+        }
+        return 0;
+    }
+    if let Err(e) = p.play_sound(&effective) {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    match lang {
+        Lang::En => {
+            let _ = writeln!(out, "Played: {}", effective.as_str());
+        }
+        Lang::Ja => {
+            let _ = writeln!(out, "再生しました: {}", effective.as_str());
+        }
+    }
+    0
 }
 
 /// A path for tests and tools: where the hook keeps the note of an open window.

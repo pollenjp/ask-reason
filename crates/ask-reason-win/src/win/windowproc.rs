@@ -137,6 +137,7 @@ pub fn main() -> i32 {
         w.set_deadline(end, total);
         end
     });
+    super::sound::play_for_window(&req);
     ev.ready.set();
     let mut waiting = req.wait;
     let mut expire = (!req.wait).then(|| Instant::now() + Duration::from_secs(req.expire));

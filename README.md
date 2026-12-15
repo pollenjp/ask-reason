@@ -48,6 +48,8 @@ points (`<U+202E>`), so that a reason or a command cannot read as something else
 
 A rule can show a **toast** instead: a small card at the top left for four seconds.
 
+A window plays a notification sound when it appears (`crystal-ask` by default; change it with `ask-reason sound`, or turn it off with `off`). A toast plays no sound.
+
 ## How it works
 
 ```
@@ -151,7 +153,7 @@ Afterwards:
   does not need the MSI file. Or uninstall, and install again with other features.
 - **Uninstalling** (**Installed apps → ask-reason → Uninstall**, or the command above with `/x` in place of `/i` and
   the MSI of the installed version) removes the installed files and the `PATH` entry. Your rules
-  (`%LOCALAPPDATA%\ask-reason\rules.json`) and the log stay. Remove the hooks from your agents' settings first: with
+  (`%LOCALAPPDATA%\ask-reason\rules.json`), settings (`%LOCALAPPDATA%\ask-reason\settings.json`) and the log stay. Remove the hooks from your agents' settings first: with
   `"onFailure": "block"`, Claude Code blocks every shell command once `ask-reason` is gone.
 - Use the installer or the zip, not both in one folder. When you move from the zip to the installer, remove the folder
   that you added to the `PATH` for the zip.
@@ -348,10 +350,44 @@ reads it on each call and never writes it.
 | `wait` | `false` | wait for Continue (the hook denies the command on Stop or no answer) |
 | `require-reason` | `true` | deny a command that gives no reason |
 | `display` | `window` | `window` or `toast` (a toast cannot wait) |
+| `sound` | (none) | notification sound for this rule: `default`, `off`, a built-in preset, or an absolute Windows `.wav` path (overrides `ASK_REASON_SOUND` and `settings.json`) |
 | `disable` | `[]` | names of default rules to turn off |
 
 A file with errors: the rules it gives with errors are left out (all of it, when it is not JSON), the hook warns on
 stderr, and `ask-reason rules` lists the errors and exits 2.
+
+## Notification sound
+
+When a window opens (whether waiting or not), `ask-reason.exe` plays a notification sound asynchronously through Win32 `PlaySoundW`. A toast (`display: "toast"`) plays no sound.
+
+Eight built-in presets (shared with op-reason) are embedded in `ask-reason.exe`:
+
+- `crystal-ask` (default), `crystal-op`
+- `marimba-ask`, `marimba-op`
+- `synth-ask`, `synth-op`
+- `minimal-ask`, `minimal-op`
+
+You can also choose `off` (silent), `default` (reset to `crystal-ask`), or an absolute Windows path to a `.wav` file (for example `C:\Users\me\sounds\alert.wav`). If a custom `.wav` file is missing or unreadable when a window opens, it falls back silently without playing the Windows default beep.
+
+```sh
+ask-reason sound                              # show the current setting and effective sound
+ask-reason sound list                         # list the 8 built-in presets
+ask-reason sound set marimba-ask              # pick a built-in preset
+ask-reason sound set 'C:\Users\me\alert.wav'  # use a custom WAV file
+ask-reason sound set off                      # turn off the notification sound
+ask-reason sound set default                  # restore the default (crystal-ask)
+ask-reason sound test                         # play the current effective sound
+ask-reason sound test synth-ask               # preview a preset or WAV file
+```
+
+The setting is saved in `%LOCALAPPDATA%\ask-reason\settings.json` on Windows. Both Windows and WSL read this single file; from WSL, `ask-reason sound` delegates `get`, `set` and `test` to `ask-reason.exe` so settings and playback work the same way.
+
+Priority order (first match wins):
+
+1. The matched rule's `"sound"` field in `rules.json`
+2. The `ASK_REASON_SOUND` environment variable
+3. `%LOCALAPPDATA%\ask-reason\settings.json`
+4. The built-in default (`crystal-ask`)
 
 ## `run`, `show` and `close`
 
@@ -404,9 +440,9 @@ ask-reason log --all --json # everything left, one JSON object per call
 | Code | Meaning |
 | --- | --- |
 | the command's | `run`: the command ran |
-| 0 | `show`, `close` and `hook` are done (the hook denies with its JSON answer, not with its exit code) |
-| 1 | the window could not open; `hook` with wrong arguments (never 2) |
-| 2 | wrong arguments; errors in the rules file (`rules`) |
+| 0 | `show`, `close`, `sound` and `hook` are done (the hook denies with its JSON answer, not with its exit code) |
+| 1 | the window could not open; `sound` failed to save or play; `hook` with wrong arguments (never 2) |
+| 2 | wrong arguments; errors in the rules file (`rules`) or settings file (`sound`) |
 | 3 | `run --wait`, `show --wait`: Stop, or no answer in time |
 | 126 | `run`: the command was found but could not start |
 | 127 | the command, or `ask-reason.exe` (from WSL), was not found |
@@ -418,6 +454,7 @@ ask-reason log --all --json # everything left, one JSON object per call
 | `ASK_REASON` | the reason of `run` and `show`; written before a command, the reason the hook reads |
 | `ASK_REASON_LANG` | `en` (default) or `ja` |
 | `ASK_REASON_RULES` | the path of the rules file |
+| `ASK_REASON_SOUND` | notification sound (`default`, `off`, a preset name, or an absolute Windows `.wav` path) |
 | `ASK_REASON_EXE` | WSL: the path of `ask-reason.exe` (default: found in `PATH`) |
 
 ## What it does not stop

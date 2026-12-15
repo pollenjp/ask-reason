@@ -17,6 +17,7 @@ pub mod request;
 pub mod retry;
 pub mod rules;
 pub mod shell;
+pub mod sound;
 pub mod text;
 pub mod time;
 pub mod view;

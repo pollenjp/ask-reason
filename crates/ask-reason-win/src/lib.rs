@@ -6,6 +6,7 @@
 
 pub mod payload;
 pub mod placement;
+pub mod sounds;
 pub mod theme;
 
 #[cfg(windows)]

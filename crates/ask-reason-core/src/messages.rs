@@ -22,6 +22,8 @@ pub fn usage(lang: Lang) -> &'static str {
       Lists the rules in effect and the errors of the rules file.
   ask-reason log [--since <n>(s|m|h|d)] [--all] [--json]
       Lists the calls of the last day (or of the period).
+  ask-reason sound [get|set <value>|list|test [value]]
+      Shows, sets, lists or tests the notification sound played when a window opens.
   ask-reason --skill | --version | --help
 
 Options of run and show:
@@ -41,7 +43,7 @@ Options of show only:
   --cwd <dir>         the directory to show (default: the current one)
 
 Environment: ASK_REASON (the reason), ASK_REASON_LANG (en or ja), ASK_REASON_RULES (the rules file),
-ASK_REASON_EXE (WSL: the path of ask-reason.exe).
+ASK_REASON_SOUND (the notification sound), ASK_REASON_EXE (WSL: the path of ask-reason.exe).
 "
         }
         Lang::Ja => {
@@ -58,6 +60,8 @@ ASK_REASON_EXE (WSL: the path of ask-reason.exe).
       効いている規則と、規則のファイルの誤りを出します。
   ask-reason log [--since <数>(s|m|h|d)] [--all] [--json]
       直近 1 日 (か、その期間) の呼び出しを出します。
+  ask-reason sound [get|set <値>|list|test [値]]
+      ウィンドウが開くときの通知音を表示・設定・一覧・試聴します。
   ask-reason --skill | --version | --help
 
 run と show のオプション:
@@ -77,7 +81,7 @@ show だけのオプション:
   --cwd <dir>         見せるディレクトリ (既定: 今のディレクトリ)
 
 環境変数: ASK_REASON (理由)・ASK_REASON_LANG (en か ja)・ASK_REASON_RULES (規則のファイル)・
-ASK_REASON_EXE (WSL: ask-reason.exe のパス)。
+ASK_REASON_SOUND (通知音)・ASK_REASON_EXE (WSL: ask-reason.exe のパス)。
 "
         }
     }
@@ -91,6 +95,35 @@ pub fn hook_usage(lang: Lang) -> &'static str {
         Lang::Ja => {
             "使い方: ask-reason hook claude|codex|agy\n  Claude Code・Codex CLI・Antigravity CLI がシェルのコマンドを打つ前と後の hook です。呼び出しを stdin から\n  読みます。README の「hook」を見てください。\n"
         }
+    }
+}
+
+pub fn sound_usage(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Usage:
+  ask-reason sound [get]          Show the current notification sound setting
+  ask-reason sound set <value>    Set the notification sound (default, off, a preset name, or an absolute .wav path)
+  ask-reason sound list           List the built-in sound presets
+  ask-reason sound test [value]   Play the notification sound (or the given value)
+"
+        }
+        Lang::Ja => {
+            "使い方:
+  ask-reason sound [get]          今の通知音の設定を出します
+  ask-reason sound set <値>       通知音を設定します (default・off・プリセット名・.wav の絶対パス)
+  ask-reason sound list           内蔵の通知音プリセットを一覧します
+  ask-reason sound test [値]      通知音 (または指定した値) を試聴します
+"
+        }
+    }
+}
+
+/// Why notification sound commands are unavailable: on Linux without WSL.
+pub fn sound_unsupported(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "ask-reason plays notification sounds on Windows and from WSL only",
+        Lang::Ja => "ask-reason が通知音を鳴らせるのは Windows と WSL だけです",
     }
 }
 
