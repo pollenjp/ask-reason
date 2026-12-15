@@ -363,6 +363,25 @@ $log = (& $Exe log --json) -join "`n"
 Check ($log -match '"rule":"gh-auth-login"' -and $log -match '"result":"continued"' -and $log -match '"result":"stopped"' -and
   $log -match '"result":"timeout"' -and $log -match '"result":"denied"' -and $log -match '"result":"retry"') 'the log has the calls'
 
+# 11. Notification sound (list, get, set, off, default)
+$list = (& $Exe sound list) -join "`n"
+Check ($LASTEXITCODE -eq 0 -and $list -match 'crystal-ask\s+\(default\)' -and $list -match 'minimal-op') 'sound list shows the built-in presets'
+$get0 = (& $Exe sound get) -join "`n"
+Check ($LASTEXITCODE -eq 0 -and $get0 -match 'crystal-ask \(default\)') 'sound get shows the default before settings.json exists'
+$null = & $Exe sound set marimba-ask
+Check ($LASTEXITCODE -eq 0) 'sound set marimba-ask exits 0'
+$get1 = (& $Exe sound) -join "`n"
+Check ($LASTEXITCODE -eq 0 -and $get1 -match 'marimba-ask \(settings\.json\)') 'sound shows the saved preset'
+$null = & $Exe sound set off
+Check ($LASTEXITCODE -eq 0) 'sound set off exits 0'
+$testOff = (& $Exe sound test) -join "`n"
+Check ($LASTEXITCODE -eq 0 -and $testOff -match 'off') 'sound test with off exits 0 without playing'
+$null = & $Exe sound set default
+Check ($LASTEXITCODE -eq 0) 'sound set default exits 0'
+$settingsPath = Join-Path $state 'ask-reason\settings.json'
+$settingsJson = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json
+Check ($settingsJson.v -eq 1 -and -not ($settingsJson.PSObject.Properties.Name -contains 'sound')) 'sound set default removes sound from settings.json'
+
 Write-Host ''
 if ($failures.Count -gt 0) {
   Write-Host "$($failures.Count) check(s) failed:"

@@ -47,6 +47,8 @@ ask-reason は、エージェントの理由と呼び出しの事実を先に見
 
 規則によっては、ウィンドウの代わりに**トースト** (画面の左上に 4 秒出る小さなカード) を出します。
 
+ウィンドウが開くときは通知音が鳴ります (既定は `crystal-ask`。`ask-reason sound` で変えられ、`off` で消せます)。トーストでは鳴りません。
+
 ## しくみ
 
 ```
@@ -148,7 +150,7 @@ $p.ExitCode   # 0: 入った
   変更** から。MSI のファイルは要りません。アンインストールして、別の feature で入れ直してもかまいません。
 - **アンインストール** (**インストールされているアプリ → ask-reason → アンインストール**、または上のコマンドの `/i` を
   `/x` にして、入っている版の MSI で) で、入れたファイルと `PATH` の行が外れます。規則
-  (`%LOCALAPPDATA%\ask-reason\rules.json`) と記録は残ります。先にエージェントの設定から hook を外してください:
+  (`%LOCALAPPDATA%\ask-reason\rules.json`)・設定 (`%LOCALAPPDATA%\ask-reason\settings.json`)・記録は残ります。先にエージェントの設定から hook を外してください:
   `"onFailure": "block"` のとき、`ask-reason` が無いと Claude Code はシェルのコマンドを全部止めます。
 - インストーラーと zip は、同じフォルダーで混ぜずにどちらかにします。zip からインストーラーへ移るときは、zip のために
   `PATH` に足したフォルダーを外します。
@@ -342,10 +344,44 @@ Antigravity の呼び出しの要約が理由になります。規則は既定�
 | `wait` | `false` | 「続ける」を待つ (「やめる」・答えなしなら hook はコマンドを断る) |
 | `require-reason` | `true` | 理由の無いコマンドを断る |
 | `display` | `window` | `window` か `toast` (トーストは待てない) |
+| `sound` | (なし) | この規則の通知音: `default`・`off`・内蔵プリセット名・Windows の `.wav` 絶対パス (`ASK_REASON_SOUND` と `settings.json` より優先) |
 | `disable` | `[]` | 外す既定の規則の名前 |
 
 誤りのあるファイル: 誤りのある規則は使いません (JSON でなければ全部)。hook は stderr に注意を出し、`ask-reason rules` は
 誤りを出して終了コード 2 で終わります。
+
+## 通知音
+
+ウィンドウが開くとき (待つ窓・待たない窓のどちらも)、`ask-reason.exe` は Win32 の `PlaySoundW` で通知音を非同期再生します。トースト (`display: "toast"`) では鳴りません。
+
+`ask-reason.exe` には op-reason と共通の 8 種の内蔵プリセットを埋め込んでいます:
+
+- `crystal-ask` (既定)・`crystal-op`
+- `marimba-ask`・`marimba-op`
+- `synth-ask`・`synth-op`
+- `minimal-ask`・`minimal-op`
+
+このほか `off` (無音)・`default` (既定の `crystal-ask` に戻す)・任意の Windows の `.wav` 絶対パス (例 `C:\Users\me\sounds\alert.wav`) を選べます。カスタムの `.wav` ファイルが欠けているか壊れていても、ウィンドウ表示時は OS の既定ビープ音を鳴らさずに静かにフォールバックします。
+
+```sh
+ask-reason sound                              # 今の設定値と実効値を出す
+ask-reason sound list                         # 内蔵の 8 プリセットを一覧する
+ask-reason sound set marimba-ask              # 内蔵プリセットを選ぶ
+ask-reason sound set 'C:\Users\me\alert.wav'  # 任意の WAV ファイルを使う
+ask-reason sound set off                      # 通知音を消す
+ask-reason sound set default                  # 既定 (crystal-ask) に戻す
+ask-reason sound test                         # 今の実効設定を試聴する
+ask-reason sound test synth-ask               # プリセットや WAV ファイルを試聴する
+```
+
+設定は Windows の `%LOCALAPPDATA%\ask-reason\settings.json` に保存します。Windows からも WSL からもこの 1 ファイルが共通で効きます。WSL から `ask-reason sound` の `get`・`set`・`test` を打つと `ask-reason.exe` へ引き継ぎ、設定の読み書きと試聴がそのまま動きます。
+
+優先順位 (上が優先):
+
+1. 当たった規則の `rules.json` の `"sound"` 欄
+2. 環境変数 `ASK_REASON_SOUND`
+3. `%LOCALAPPDATA%\ask-reason\settings.json`
+4. 既定 (`crystal-ask`)
 
 ## `run`・`show`・`close`
 
@@ -397,9 +433,9 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 | コード | 意味 |
 | --- | --- |
 | コマンドのもの | `run`: コマンドが動いた |
-| 0 | `show`・`close`・`hook` が済んだ (hook は断るときも 0 で、答えの JSON で断る) |
-| 1 | ウィンドウを開けなかった。引数の誤った `hook` (2 は使わない) |
-| 2 | 引数の誤り・規則のファイルの誤り (`rules`) |
+| 0 | `show`・`close`・`sound`・`hook` が済んだ (hook は断るときも 0 で、答えの JSON で断る) |
+| 1 | ウィンドウを開けなかった。`sound` の保存・再生に失敗した。引数の誤った `hook` (2 は使わない) |
+| 2 | 引数の誤り・規則のファイル (`rules`) や設定ファイル (`sound`) の誤り |
 | 3 | `run --wait`・`show --wait` で「やめる」・時間切れ |
 | 126 | `run`: コマンドは見つかったが起動できない |
 | 127 | コマンドか、(WSL からの) `ask-reason.exe` が見つからない |
@@ -411,6 +447,7 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 | `ASK_REASON` | `run` と `show` の理由。コマンドの前に書けば hook が読む理由 |
 | `ASK_REASON_LANG` | `en` (既定) か `ja` |
 | `ASK_REASON_RULES` | 規則のファイルのパス |
+| `ASK_REASON_SOUND` | 通知音 (`default`・`off`・プリセット名・Windows の `.wav` 絶対パス) |
 | `ASK_REASON_EXE` | WSL: `ask-reason.exe` のパス (既定: `PATH` から探す) |
 
 ## 止められないもの

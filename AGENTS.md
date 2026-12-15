@@ -20,9 +20,9 @@ runs as hooks of Claude Code, Codex CLI and Antigravity CLI, and around any comm
 
 | Path | What |
 | --- | --- |
-| `crates/ask-reason-core` | everything that does not depend on the system: the rules, the shell lexers, the reasons, the hooks' input and output, the request handed to a window and its texts (en/ja), the log, the masking of secrets, and the command line (`app::main` over the `Platform` trait) |
+| `crates/ask-reason-core` | everything that does not depend on the system: the rules, the shell lexers, the reasons, the hooks' input and output, the request handed to a window and its texts (en/ja), the notification sound settings, the log, the masking of secrets, and the command line (`app::main` over the `Platform` trait) |
 | `crates/ask-reason` | the Linux and WSL executable: its `Platform` (on WSL the windows are `ask-reason.exe`'s, through `ASK_REASON_PAYLOAD` and `WSLENV`), the watcher that closes a window when its caller ends, `run`'s signals |
-| `crates/ask-reason-win` | `ask-reason.exe`, **a Cargo workspace of its own** (the `windows` crate stays out of the main `Cargo.lock`): its `Platform`, the window and the toast (Direct2D, DirectWrite), the process of a window (`ask-reason.exe __window`) and its named events |
+| `crates/ask-reason-win` | `ask-reason.exe`, **a Cargo workspace of its own** (the `windows` crate stays out of the main `Cargo.lock`): its `Platform`, the window and the toast (Direct2D, DirectWrite), the 8 embedded WAV presets and Win32 `PlaySoundW` playback, the process of a window (`ask-reason.exe __window`) and its named events |
 | `skill/SKILL.md` | the guide for agents, printed by `ask-reason --skill` |
 | `installer/windows` | `ask-reason.wxs`, the per-user Windows installer `ask-reason-windows.msi` (WiX Toolset v3): the files of `ask-reason-windows.zip`, and the folder in the user's `PATH` |
 | `.github/workflows` | `ci.yml` (Linux, Nix, the core on Windows), `windows-exe.yml` (the exe, its windows on a real desktop, screenshots on the pull request, the MSI installed, upgraded and uninstalled), `release.yml` (a draft release from a `v*` tag) |

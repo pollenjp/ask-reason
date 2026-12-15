@@ -5,6 +5,7 @@ pub mod child;
 pub mod events;
 pub mod procs;
 pub mod screen;
+pub mod sound;
 pub mod spawn;
 pub mod stack;
 pub mod toast;

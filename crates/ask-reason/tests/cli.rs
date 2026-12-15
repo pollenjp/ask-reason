@@ -25,6 +25,9 @@ if [ "$1" = show ]; then
       ;;
   esac
 fi
+if [ "$1" = sound ]; then
+  printf 'win-sound:%s\n' "$*"
+fi
 exit 0
 "#;
 
@@ -270,4 +273,51 @@ fn version_and_help() {
     );
     let o = b.run(false, &[], "", &[]);
     assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn sound_on_wsl_delegates_to_exe_and_list_runs_locally() {
+    let b = Box::new("sound");
+    // `sound list` runs locally without calling ask-reason.exe
+    let o = b.run(true, &["sound", "list"], "", &[]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(text(&o.stdout).contains("crystal-ask  (default)"));
+    assert_eq!(b.fake_log(), "");
+
+    // `sound set` / `sound get` / `sound test` delegate to ask-reason.exe
+    let o = b.run(
+        true,
+        &["sound", "set", "marimba-ask"],
+        "",
+        &[("ASK_REASON_SOUND", "synth-ask")],
+    );
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(text(&o.stdout), "win-sound:sound set marimba-ask\n");
+    let log = b.fake_log();
+    assert!(log.contains("args: sound set marimba-ask"), "{log}");
+    assert!(log.contains("wslenv: ASK_REASON_SOUND/u"), "{log}");
+
+    // `show` on WSL forwards ASK_REASON_SOUND inside the JSON payload
+    let o = b.run(
+        true,
+        &["show", "--reason", "r"],
+        "",
+        &[("ASK_REASON_SOUND", "minimal-op")],
+    );
+    assert_eq!(o.status.code(), Some(0));
+    assert!(
+        b.fake_log().contains(r#""sound":"minimal-op""#),
+        "{}",
+        b.fake_log()
+    );
+
+    // Missing ask-reason.exe on WSL exits 127
+    let o = b.run(
+        true,
+        &["sound", "get"],
+        "",
+        &[("ASK_REASON_EXE", "/nonexistent/ask-reason.exe")],
+    );
+    assert_eq!(o.status.code(), Some(127));
+    assert!(text(&o.stderr).contains("ask-reason.exe was not found"));
 }

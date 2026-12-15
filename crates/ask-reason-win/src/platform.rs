@@ -8,6 +8,7 @@ use std::time::Duration;
 use ask_reason_core::app::{Asked, NoWindow, Platform, Proc, Ran, Shown};
 use ask_reason_core::request::{Display, Request};
 use ask_reason_core::rules::Os;
+use ask_reason_core::sound::Sound;
 use windows::Win32::Foundation::{WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForMultipleObjects};
 
@@ -162,5 +163,9 @@ impl Platform for Win {
 
     fn run(&self, argv: &[String]) -> Ran {
         child::run(argv)
+    }
+
+    fn play_sound(&self, sound: &Sound) -> Result<(), String> {
+        crate::win::sound::play_sync(sound)
     }
 }

@@ -72,6 +72,7 @@ mod tests {
                 place: Place::default(),
                 command: "gsudo x".into(),
                 command_chars: 7,
+                sound: None,
             },
             watch: Some(Pid {
                 pid: 42,

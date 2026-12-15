@@ -161,6 +161,12 @@ impl Platform for Fake {
             .push(format!("run {}", argv.join(" ")));
         self.ran.clone()
     }
+    fn play_sound(&self, sound: &Sound) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("play {}", sound.as_str()));
+        Ok(())
+    }
 }
 
 /// Runs the command line: exit code, stdout, stderr.
@@ -988,6 +994,12 @@ fn wrong_arguments_exit_2() {
         vec!["close", "--id", "../x"],
         vec!["rules", "x"],
         vec!["log", "--since", "x"],
+        vec!["sound", "unknown"],
+        vec!["sound", "list", "extra"],
+        vec!["sound", "get", "extra"],
+        vec!["sound", "set"],
+        vec!["sound", "set", "a", "b"],
+        vec!["sound", "test", "a", "b"],
     ] {
         assert_eq!(cli(&p, &args, "").0, 2, "{args:?}");
     }
@@ -1117,4 +1129,134 @@ fn the_log_lists_what_the_hook_did() {
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0]["result"], "open");
     assert_eq!(calls[1]["result"], "denied");
+}
+
+#[test]
+fn sound_list_works_everywhere_and_marks_default() {
+    let p = Fake::new(Os::Linux);
+    let (code, out, err) = cli(&p, &["sound", "list"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 8, "{out}");
+    assert_eq!(lines[0], "crystal-ask  (default)");
+    assert!(lines.contains(&"crystal-op"));
+    assert!(lines.contains(&"marimba-ask"));
+    assert!(lines.contains(&"marimba-op"));
+    assert!(lines.contains(&"synth-ask"));
+    assert!(lines.contains(&"synth-op"));
+    assert!(lines.contains(&"minimal-ask"));
+    assert!(lines.contains(&"minimal-op"));
+
+    let ja = Fake::new(Os::Linux).with_env("ASK_REASON_LANG", "ja");
+    let (code, out, _) = cli(&ja, &["sound", "list"], "");
+    assert_eq!(code, 0);
+    assert!(out.starts_with("crystal-ask  (既定)\n"), "{out}");
+}
+
+#[test]
+fn sound_get_set_and_test_on_windows() {
+    let p = Fake::new(Os::Windows);
+    // Initial state: no settings.json, default effective sound
+    let (code, out, err) = cli(&p, &["sound"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("(not found)"), "{out}");
+    assert!(out.contains("crystal-ask (default)"), "{out}");
+
+    // Test plays effective default
+    let (code, out, err) = cli(&p, &["sound", "test"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("Played: crystal-ask"), "{out}");
+    assert_eq!(p.calls(), vec!["play crystal-ask"]);
+
+    // Set to a preset
+    let (code, out, err) = cli(&p, &["sound", "set", "marimba-ask"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("Sound: marimba-ask"), "{out}");
+
+    let (code, out, err) = cli(&p, &["sound", "get"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(!out.contains("(not found)"), "{out}");
+    assert!(out.contains("Setting:       marimba-ask"), "{out}");
+    assert!(
+        out.contains("Effective:     marimba-ask (settings.json)"),
+        "{out}"
+    );
+
+    // Test with explicit value overrides saved setting
+    let (code, out, _) = cli(&p, &["sound", "test", "synth-op"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("Played: synth-op"), "{out}");
+    assert_eq!(p.calls().last().unwrap(), "play synth-op");
+
+    // Set to off
+    let (code, _, _) = cli(&p, &["sound", "set", "off"], "");
+    assert_eq!(code, 0);
+    let calls_before = p.calls().len();
+    let (code, out, _) = cli(&p, &["sound", "test"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("off"), "{out}");
+    assert_eq!(p.calls().len(), calls_before, "off plays nothing");
+
+    // Set back to default removes "sound" from settings.json
+    let (code, out, _) = cli(&p, &["sound", "set", "default"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("Sound: default (crystal-ask)"), "{out}");
+    let settings_file = p.dir.join("local").join("ask-reason").join("settings.json");
+    let raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    assert_eq!(raw["v"], 1);
+    assert!(raw.get("sound").is_none());
+
+    // Invalid value on set or test exits 2
+    let (code, _, err) = cli(&p, &["sound", "set", "bogus"], "");
+    assert_eq!(code, 2);
+    assert!(err.contains("crystal-ask"), "{err}");
+    let (code, _, _) = cli(&p, &["sound", "test", "bogus"], "");
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn sound_env_overrides_settings_and_rule_overrides_env() {
+    let p = Fake::new(Os::Windows).with_env("ASK_REASON_SOUND", "synth-ask");
+    cli(&p, &["sound", "set", "minimal-ask"], "");
+    let (code, out, _) = cli(&p, &["sound", "get"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("Setting:       minimal-ask"), "{out}");
+    assert!(out.contains("ASK_REASON_SOUND=synth-ask"), "{out}");
+    assert!(
+        out.contains("Effective:     synth-ask (ASK_REASON_SOUND)"),
+        "{out}"
+    );
+
+    // Without rule sound, Request carries ASK_REASON_SOUND
+    let (code, _, _) = cli(&p, &["show", "--reason", "r"], "");
+    assert_eq!(code, 0);
+    assert_eq!(p.last().sound.as_deref(), Some("synth-ask"));
+
+    // With rule sound, Request carries rule sound over ASK_REASON_SOUND
+    p.rules_file(
+        r#"{"rules": [{"name": "gh-auth-login", "match": {"program": "gh", "args": ["auth", "login"]}, "sound": "marimba-op"}]}"#,
+    );
+    let (code, _, _) = cli(
+        &p,
+        &["hook", "claude"],
+        &claude("PreToolUse", "gh auth login", "Sign in"),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(p.last().sound.as_deref(), Some("marimba-op"));
+}
+
+#[test]
+fn sound_get_set_test_report_unsupported_on_plain_linux() {
+    let p = Fake::new(Os::Linux);
+    for args in [
+        vec!["sound"],
+        vec!["sound", "get"],
+        vec!["sound", "set", "off"],
+        vec!["sound", "test"],
+    ] {
+        let (code, _, err) = cli(&p, &args, "");
+        assert_eq!(code, 1, "{args:?}");
+        assert!(err.contains("Windows and from WSL"), "{err}");
+    }
 }

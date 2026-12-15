@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::request::{Both, Display, Kind};
 use crate::shell::{Dialect, Invocation, file_name, program_name};
+use crate::sound;
 
 /// The variable that names the rules file.
 pub const ENV_RULES: &str = "ASK_REASON_RULES";
@@ -90,6 +91,8 @@ pub struct Rule {
     /// The hook denies the command when it gives no reason.
     pub require_reason: bool,
     pub display: Display,
+    /// Optional per-rule notification sound override.
+    pub sound: Option<sound::Setting>,
     pub source: Source,
 }
 
@@ -184,6 +187,7 @@ fn rule(name: &str, matches: Vec<Match>, ask: Both, kind: Kind, wait: bool) -> R
         wait,
         require_reason: true,
         display: Display::Window,
+        sound: None,
         source: Source::Default,
     }
 }
@@ -450,7 +454,7 @@ pub fn parse_file(text: &str) -> File {
 
 fn parse_rule(v: &Value) -> Result<Rule, String> {
     let o = v.as_object().ok_or("must be an object")?;
-    const KEYS: [&str; 8] = [
+    const KEYS: [&str; 9] = [
         "name",
         "match",
         "ask",
@@ -459,6 +463,7 @@ fn parse_rule(v: &Value) -> Result<Rule, String> {
         "wait",
         "require-reason",
         "display",
+        "sound",
     ];
     for key in o.keys() {
         if !KEYS.contains(&key.as_str()) {
@@ -510,6 +515,13 @@ fn parse_rule(v: &Value) -> Result<Rule, String> {
             "{name}: \"where\" must be a text or {{\"en\": …, \"ja\": …}}"
         ))?),
     };
+    let sound = match o.get("sound") {
+        None => None,
+        Some(Value::String(s)) => {
+            Some(sound::Setting::parse(s).map_err(|e| format!("{name}: \"sound\": {e}"))?)
+        }
+        Some(_) => return Err(format!("{name}: \"sound\" must be a string")),
+    };
     let matches = match o.get("match") {
         Some(Value::Object(x)) => vec![parse_match(x).map_err(|e| format!("{name}: {e}"))?],
         Some(Value::Array(xs)) if !xs.is_empty() => xs
@@ -536,6 +548,7 @@ fn parse_rule(v: &Value) -> Result<Rule, String> {
         wait,
         require_reason,
         display,
+        sound,
         source: Source::File,
     })
 }
@@ -1068,5 +1081,49 @@ mod tests {
             s("start-process-runas"),
             "start-process/start/saps … runas (PowerShell)"
         );
+    }
+
+    #[test]
+    fn rule_sound_field_is_parsed_and_validated() {
+        let p = temp_file(
+            "sound",
+            r#"{
+              "rules": [
+                {"name": "r-preset", "match": {"program": "x"}, "sound": "marimba-ask"},
+                {"name": "r-off", "match": {"program": "y"}, "sound": "off"},
+                {"name": "r-default", "match": {"program": "z"}, "sound": "default"},
+                {"name": "r-wav", "match": {"program": "w"}, "sound": "C:\\sounds\\alert.wav"},
+                {"name": "r-bad-val", "match": {"program": "a"}, "sound": "no-such-preset"},
+                {"name": "r-bad-type", "match": {"program": "b"}, "sound": 123}
+              ]
+            }"#,
+        );
+        let r = load(Some(&p));
+        assert_eq!(
+            named(&r.rules, "r-preset").unwrap().sound,
+            Some(sound::Setting::Sound(sound::Sound::Preset(
+                sound::Preset::MarimbaAsk
+            )))
+        );
+        assert_eq!(
+            named(&r.rules, "r-off").unwrap().sound,
+            Some(sound::Setting::Sound(sound::Sound::Off))
+        );
+        assert_eq!(
+            named(&r.rules, "r-default").unwrap().sound,
+            Some(sound::Setting::Default)
+        );
+        assert_eq!(
+            named(&r.rules, "r-wav").unwrap().sound,
+            Some(sound::Setting::Sound(sound::Sound::File(
+                r"C:\sounds\alert.wav".to_owned()
+            )))
+        );
+        assert!(named(&r.rules, "r-bad-val").is_none());
+        assert!(named(&r.rules, "r-bad-type").is_none());
+        assert_eq!(r.errors.len(), 2, "{:?}", r.errors);
+        assert!(r.errors[0].contains("r-bad-val") && r.errors[0].contains("\"sound\""));
+        assert!(r.errors[1].contains("r-bad-type") && r.errors[1].contains("must be a string"));
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 }

@@ -2,7 +2,7 @@
 //! `ASK_REASON_PAYLOAD` (passed to Windows through `WSLENV`, as ASCII JSON, so that no argument needs quoting on the
 //! way), then reads the window's id and answer from its output.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -66,6 +66,7 @@ fn run_exe(
     exe: &Path,
     args: &[&str],
     payload: Option<&str>,
+    wslenv: &[&str],
     limit: Duration,
 ) -> Result<Output, String> {
     let mut cmd = Command::new(exe);
@@ -73,11 +74,18 @@ fn run_exe(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let mut env_list = std::env::var("WSLENV").ok();
     if let Some(json) = payload {
-        cmd.env(ENV_PAYLOAD, json).env(
-            "WSLENV",
-            wslenv_plus(std::env::var("WSLENV").ok(), &format!("{ENV_PAYLOAD}/u")),
-        );
+        cmd.env(ENV_PAYLOAD, json);
+        env_list = Some(wslenv_plus(env_list, &format!("{ENV_PAYLOAD}/u")));
+    }
+    for item in wslenv {
+        env_list = Some(wslenv_plus(env_list, item));
+    }
+    if (payload.is_some() || !wslenv.is_empty())
+        && let Some(val) = env_list
+    {
+        cmd.env("WSLENV", val);
     }
     let mut child = cmd
         .spawn()
@@ -136,6 +144,7 @@ pub fn show(exe: &Path, req: &Request) -> Shown {
         exe,
         &["show", "--payload-env"],
         Some(&json),
+        &[],
         Duration::from_secs(30),
     ) {
         Err(e) => Shown::No(NoWindow::Failed(e)),
@@ -155,7 +164,7 @@ pub fn ask(exe: &Path, req: &Request) -> Asked {
     let json = req.to_json();
     // past the time to answer, a little: a hook's timeout (90 s in the README) must not run out first
     let limit = Duration::from_secs(req.timeout + 15);
-    match run_exe(exe, &["show", "--payload-env"], Some(&json), limit) {
+    match run_exe(exe, &["show", "--payload-env"], Some(&json), &[], limit) {
         Err(e) => Asked::No(NoWindow::Failed(e)),
         Ok(o) => {
             let answer = o.out.lines().nth(1).map(str::trim).unwrap_or("");
@@ -171,7 +180,51 @@ pub fn ask(exe: &Path, req: &Request) -> Asked {
 
 /// Closes the window `id` through `exe`.
 pub fn close(exe: &Path, id: &str) {
-    let _ = run_exe(exe, &["close", "--id", id], None, Duration::from_secs(15));
+    let _ = run_exe(
+        exe,
+        &["close", "--id", id],
+        None,
+        &[],
+        Duration::from_secs(15),
+    );
+}
+
+/// Delegates `ask-reason sound <args>` to `exe` on Windows, forwarding `ASK_REASON_LANG` and `ASK_REASON_SOUND` when
+/// set in WSL.
+pub fn sound(exe: &Path, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut argv: Vec<&str> = Vec::with_capacity(1 + args.len());
+    argv.push("sound");
+    argv.extend(args.iter().map(String::as_str));
+    let mut wslenv: Vec<&str> = Vec::new();
+    if std::env::var("ASK_REASON_LANG")
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_LANG/u");
+    }
+    if std::env::var(ask_reason_core::sound::ENV_SOUND)
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_SOUND/u");
+    }
+    match run_exe(exe, &argv, None, &wslenv, Duration::from_secs(30)) {
+        Err(e) => {
+            let _ = writeln!(err, "{}{e}", ask_reason_core::messages::PREFIX);
+            1
+        }
+        Ok(o) => {
+            let _ = out.write_all(o.out.as_bytes());
+            let _ = err.write_all(o.err.as_bytes());
+            match o.code {
+                Some(c) => c,
+                None => {
+                    let _ = writeln!(err, "{}{}", ask_reason_core::messages::PREFIX, failure(&o));
+                    1
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
