@@ -2,13 +2,16 @@
 //! and answered, the process list, and `run`'s command.
 
 pub mod child;
+pub mod console;
 pub mod events;
 pub mod procs;
 pub mod screen;
+pub mod settings;
 pub mod sound;
 pub mod spawn;
 pub mod stack;
 pub mod toast;
+pub mod win_notify;
 pub mod window;
 pub mod windowproc;
 pub mod wintheme;

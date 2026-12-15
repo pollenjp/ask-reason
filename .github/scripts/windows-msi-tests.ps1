@@ -28,6 +28,7 @@ $upgradeCode = "{$($source.Wix.Product.UpgradeCode)}"
 
 $defaultDir = Join-Path $env:LOCALAPPDATA 'Programs\ask-reason'
 $stateDir = Join-Path $env:LOCALAPPDATA 'ask-reason'
+$startMenuShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ask-reason.lnk'
 $appKey = 'HKCU:\Software\pollenjp\ask-reason'
 # Under LOCALAPPDATA, not TEMP: on GitHub's runners TEMP is a short (8.3) path, and a folder given to msiexec stays as
 # it is given in what the tests compare
@@ -164,8 +165,9 @@ function Invoke-Fresh([string] $File, [string[]] $Arguments) {
 }
 
 # What an installed copy must look like: one product of the version, for the user, the zip's files in the folder, the
-# folder in the user's PATH once (or not at all) and never in the machine's, and the user's own entry still there
-function Test-Installed([string] $Version, [string] $Dir, [bool] $InPath, [string] $Code = '') {
+# folder in the user's PATH once (or not at all) and never in the machine's, the Start Menu shortcut present (or not),
+# and the user's own entry still there
+function Test-Installed([string] $Version, [string] $Dir, [bool] $InPath, [bool] $HasShortcut = $true, [string] $Code = '') {
   $products = @(Get-Products)
   $one = $products.Count -eq 1 -and $products[0].Name -eq 'ask-reason' -and $products[0].Version -eq $Version
   $one = $one -and $products[0].PerUser -and (-not $Code -or $products[0].Code -eq $Code)
@@ -176,16 +178,36 @@ function Test-Installed([string] $Version, [string] $Dir, [bool] $InPath, [strin
     ((Get-PathCount $Dir) -eq [int] $InPath) ((Get-UserPath) -join "`n")
   Check 'the machine PATH does not have the folder' ((Get-PathCount $Dir 'Machine') -eq 0)
   Check "the user's own PATH entry is still there" ((Get-PathCount $sentinel) -eq 1) ((Get-UserPath) -join "`n")
+  $shortcutExists = Test-Path -LiteralPath $startMenuShortcut
+  if ($HasShortcut) {
+    $wantTarget = Join-Path $Dir 'ask-reason.exe'
+    $targetOk = $false
+    $detail = 'shortcut missing'
+    if ($shortcutExists) {
+      $shell = New-Object -ComObject WScript.Shell
+      try {
+        $lnk = $shell.CreateShortcut($startMenuShortcut)
+        $targetOk = ($lnk.TargetPath -eq $wantTarget) -and ($lnk.Arguments.Trim() -eq 'settings')
+        $detail = "TargetPath='$($lnk.TargetPath)' Arguments='$($lnk.Arguments)'"
+      } finally {
+        [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+      }
+    }
+    Check 'Start Menu shortcut points to ask-reason.exe settings' ($shortcutExists -and $targetOk) $detail
+  } else {
+    Check 'Start Menu shortcut is absent' (-not $shortcutExists) $startMenuShortcut
+  }
   $products
 }
 
-# What the uninstall must leave: no product, no folder, no PATH entry, no key of the installer, the user's own entry and
-# the rules and the log as they were
+# What the uninstall must leave: no product, no folder, no PATH entry, no Start Menu shortcut, no key of the installer,
+# the user's own entry and the rules and the log as they were
 function Test-Uninstalled([string] $Dir) {
   $products = @(Get-Products)
   Check 'no product is registered' ($products.Count -eq 0) ($products | Format-List | Out-String)
   Check "$Dir is gone" (-not (Test-Path -LiteralPath $Dir))
   Check 'the user PATH no longer has the folder' ((Get-PathCount $Dir) -eq 0) ((Get-UserPath) -join "`n")
+  Check 'Start Menu shortcut is gone' (-not (Test-Path -LiteralPath $startMenuShortcut))
   Check "the user's own PATH entry is still there" ((Get-PathCount $sentinel) -eq 1) ((Get-UserPath) -join "`n")
   Check "the installer's registry key is gone" (-not (Test-Path -LiteralPath $appKey))
   foreach ($f in $state.Keys) {
@@ -195,6 +217,7 @@ function Test-Uninstalled([string] $Dir) {
 
 if (@(Get-Products).Count -ne 0) { throw "an ask-reason MSI is installed: uninstall it before these tests" }
 if (Test-Path -LiteralPath $defaultDir) { throw "$defaultDir exists: remove it before these tests" }
+if (Test-Path -LiteralPath $startMenuShortcut) { throw "$startMenuShortcut exists: remove it before these tests" }
 
 $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
 $savedPath = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
@@ -268,24 +291,27 @@ try {
   Check 'msiexec /x exits 0' ($rc -eq 0) (Get-LogTail 'uninstall')
   Test-Uninstalled $defaultDir
 
-  Write-Host '## 3. Without the PATH entry; change the features and upgrade, the MSI deleted; uninstall by ProductCode'
+  Write-Host '## 3. Without PATH or Start Menu shortcut; change features and upgrade, the MSI deleted; uninstall by ProductCode'
   $download = Join-Path $work 'download'
   New-Item -ItemType Directory -Force -Path $download | Out-Null
   Copy-Item -LiteralPath $Msi -Destination $download
   $rc = Invoke-Msiexec 'install-core' "/i `"$(Join-Path $download 'ask-reason-windows.msi')`" ADDLOCAL=Core"
   Check 'msiexec /i ... ADDLOCAL=Core exits 0' ($rc -eq 0) (Get-LogTail 'install-core')
-  $code = @(Test-Installed $version $defaultDir $false)[0].Code
+  $code = @(Test-Installed $version $defaultDir $false $false)[0].Code
   # What Installed apps' Modify does, without its window: msiexec /i <ProductCode>, the MSI file gone
   Remove-Item -Recurse -Force -LiteralPath $download
   $rc = Invoke-Msiexec 'add-path' "/i $code ADDLOCAL=PathExe"
   Check 'adding PathExe by ProductCode, the MSI deleted, exits 0' ($rc -eq 0) (Get-LogTail 'add-path')
-  [void] (Test-Installed $version $defaultDir $true $code)
-  $rc = Invoke-Msiexec 'remove-path' "/i $code REMOVE=PathExe"
-  Check 'removing PathExe by ProductCode, the MSI deleted, exits 0' ($rc -eq 0) (Get-LogTail 'remove-path')
-  [void] (Test-Installed $version $defaultDir $false $code)
+  [void] (Test-Installed $version $defaultDir $true $false $code)
+  $rc = Invoke-Msiexec 'add-shortcut' "/i $code ADDLOCAL=StartMenuShortcut"
+  Check 'adding StartMenuShortcut by ProductCode, the MSI deleted, exits 0' ($rc -eq 0) (Get-LogTail 'add-shortcut')
+  [void] (Test-Installed $version $defaultDir $true $true $code)
+  $rc = Invoke-Msiexec 'remove-path-and-shortcut' "/i $code REMOVE=PathExe,StartMenuShortcut"
+  Check 'removing PathExe and StartMenuShortcut by ProductCode exits 0' ($rc -eq 0) (Get-LogTail 'remove-path-and-shortcut')
+  [void] (Test-Installed $version $defaultDir $false $false $code)
   $rc = Invoke-Msiexec 'upgrade-core' "/i `"$nextMsi`""
   Check "the MSI of $next upgrades it (exit 0)" ($rc -eq 0) (Get-LogTail 'upgrade-core')
-  $code = @(Test-Installed $next $defaultDir $false)[0].Code   # the upgrade keeps PathExe left out
+  $code = @(Test-Installed $next $defaultDir $false $false)[0].Code   # the upgrade keeps PathExe & StartMenuShortcut left out
   $rc = Invoke-Msiexec 'uninstall-code' "/x $code"
   Check 'msiexec /x <ProductCode> exits 0' ($rc -eq 0) (Get-LogTail 'uninstall-code')
   Test-Uninstalled $defaultDir
@@ -293,28 +319,28 @@ try {
   Write-Host '## 4. Another folder; upgrade; an older version; the same version'
   $rc = Invoke-Msiexec 'install-folder' "/i `"$Msi`" INSTALLFOLDER=`"$customDir`""
   Check 'msiexec /i ... INSTALLFOLDER=<a folder with a space> exits 0' ($rc -eq 0) (Get-LogTail 'install-folder')
-  [void] (Test-Installed $version $customDir $true)
+  [void] (Test-Installed $version $customDir $true $true)
   Check 'the default folder is not made' (-not (Test-Path -LiteralPath $defaultDir))
 
   $rc = Invoke-Msiexec 'upgrade' "/i `"$nextMsi`""
   Check "the MSI of $next upgrades it (exit 0)" ($rc -eq 0) (Get-LogTail 'upgrade')
-  $code = @(Test-Installed $next $customDir $true)[0].Code   # in the same folder, with the PATH entry
+  $code = @(Test-Installed $next $customDir $true $true)[0].Code   # in the same folder, with PATH and shortcut
   Check 'the default folder is not made' (-not (Test-Path -LiteralPath $defaultDir))
 
   $rc = Invoke-Msiexec 'downgrade' "/i `"$Msi`""
   Check "the MSI of $version is refused while $next is installed (exit 1603)" ($rc -eq 1603) (Get-LogTail 'downgrade')
   Check 'its log says why' ((Read-Log 'downgrade').Contains('A newer version of ask-reason is installed'))
-  [void] (Test-Installed $next $customDir $true $code)
+  [void] (Test-Installed $next $customDir $true $true $code)
 
   $rc = Invoke-Msiexec 'same-version' "/i `"$rebuiltMsi`""
   Check "another build of $next replaces the installed one (exit 0)" ($rc -eq 0) (Get-LogTail 'same-version')
-  $products = @(Test-Installed $next $customDir $true)
+  $products = @(Test-Installed $next $customDir $true $true)
   Check 'the product is the other build' ($products.Count -eq 1 -and $products[0].Code -ne $code)
   $code = $products[0].Code
 
   $rc = Invoke-Msiexec 'same-msi' "/i `"$rebuiltMsi`""
   Check 'the same MSI again exits 0' ($rc -eq 0) (Get-LogTail 'same-msi')
-  [void] (Test-Installed $next $customDir $true $code)
+  [void] (Test-Installed $next $customDir $true $true $code)
 
   # The READMEs tell to uninstall before installing the same version again. Shown here, not checked, is what msiexec
   # does with the same MSI from another place once the first file is gone (as a script that downloads it each time),
@@ -324,10 +350,10 @@ try {
   Move-Item -LiteralPath $rebuiltMsi -Destination $moved
   $rc = Invoke-Msiexec 'same-msi-moved' "/i `"$moved`""
   Write-Host "  (the same MSI from another place, the first file gone: exit $rc)"
-  [void] (Test-Installed $next $customDir $true $code)
-  $rc = Invoke-Msiexec 'same-msi-moved-features' "/i `"$moved`" ADDLOCAL=Core,PathExe"
-  Write-Host "  (the same, with ADDLOCAL=Core,PathExe: exit $rc)"
-  [void] (Test-Installed $next $customDir $true $code)
+  [void] (Test-Installed $next $customDir $true $true $code)
+  $rc = Invoke-Msiexec 'same-msi-moved-features' "/i `"$moved`" ADDLOCAL=Core,PathExe,StartMenuShortcut"
+  Write-Host "  (the same, with ADDLOCAL=Core,PathExe,StartMenuShortcut: exit $rc)"
+  [void] (Test-Installed $next $customDir $true $true $code)
 
   $rc = Invoke-Msiexec 'uninstall-folder' "/x `"$moved`""
   Check 'msiexec /x exits 0' ($rc -eq 0) (Get-LogTail 'uninstall-folder')

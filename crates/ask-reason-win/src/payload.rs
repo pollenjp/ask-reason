@@ -74,6 +74,8 @@ mod tests {
                 command_chars: 7,
                 sound: None,
                 test_window: false,
+                lang_from_env: false,
+                win_notify: None,
             },
             watch: Some(Pid {
                 pid: 42,

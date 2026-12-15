@@ -167,6 +167,25 @@ impl Platform for Fake {
             .push(format!("play {}", sound.as_str()));
         Ok(())
     }
+    fn open_settings(&self, lang: Lang) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("open_settings {}", lang.code()));
+        Ok(())
+    }
+    fn start_menu(&self, act: StartMenuAct) -> Result<StartMenuStatus, String> {
+        self.calls.borrow_mut().push(format!("start_menu {act:?}"));
+        let state = match act {
+            StartMenuAct::Place => StartMenuState::Ok,
+            StartMenuAct::Look | StartMenuAct::Remove => StartMenuState::Missing,
+        };
+        Ok(StartMenuStatus {
+            state,
+            path:
+                r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\ask-reason.lnk"
+                    .to_owned(),
+        })
+    }
 }
 
 /// Runs the command line: exit code, stdout, stderr.
@@ -1445,4 +1464,98 @@ fn color_commands_report_unsupported_on_plain_linux() {
         assert_eq!(code, 1, "{args:?}");
         assert!(err.contains("Windows and from WSL"), "{err}");
     }
+}
+
+#[test]
+fn settings_commands_on_windows_and_linux() {
+    let p = Fake::new(Os::Windows);
+
+    // `settings` opens the GUI
+    let (code, _, err) = cli(&p, &["settings"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(p.calls().contains(&"open_settings en".to_owned()));
+
+    // `settings get` reports defaults before settings.json exists
+    let (code, out, err) = cli(&p, &["settings", "get"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.contains("Language:       auto (effective: en)"),
+        "{out}"
+    );
+    assert!(out.contains("Win notify:     on (default)"), "{out}");
+
+    // `settings set lang ja` persists and takes effect when ASK_REASON_LANG is unset
+    let (code, _, err) = cli(&p, &["settings", "set", "lang", "ja"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let (code, out, _) = cli(&p, &["settings", "get"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("言語:"), "{out}");
+    assert!(out.contains("実効: ja"), "{out}");
+
+    // `show` picks up saved lang when ASK_REASON_LANG is unset
+    assert_eq!(cli(&p, &["show", "--reason", "r"], "").0, 0);
+    assert_eq!(p.last().lang, "ja");
+    assert!(!p.last().lang_from_env);
+
+    // `show --payload-env` from WSL without lang_from_env uses saved Windows lang
+    let mut from_wsl = p.last();
+    from_wsl.lang = "en".to_owned();
+    from_wsl.lang_from_env = false;
+    let p_wsl = Fake::new(Os::Windows).with_env(ENV_PAYLOAD, &from_wsl.to_json());
+    // Copy settings.json into p_wsl
+    let src_settings = p.dir.join("local").join("ask-reason").join("settings.json");
+    let dst_settings = p_wsl
+        .dir
+        .join("local")
+        .join("ask-reason")
+        .join("settings.json");
+    std::fs::create_dir_all(dst_settings.parent().unwrap()).unwrap();
+    std::fs::copy(&src_settings, &dst_settings).unwrap();
+    assert_eq!(cli(&p_wsl, &["show", "--payload-env"], "").0, 0);
+    assert_eq!(p_wsl.last().lang, "ja");
+
+    // When WSL explicitly set ASK_REASON_LANG, Windows settings.json does NOT override it
+    from_wsl.lang_from_env = true;
+    let p_wsl_env = Fake::new(Os::Windows).with_env(ENV_PAYLOAD, &from_wsl.to_json());
+    let dst_settings2 = p_wsl_env
+        .dir
+        .join("local")
+        .join("ask-reason")
+        .join("settings.json");
+    std::fs::create_dir_all(dst_settings2.parent().unwrap()).unwrap();
+    std::fs::copy(&src_settings, &dst_settings2).unwrap();
+    assert_eq!(cli(&p_wsl_env, &["show", "--payload-env"], "").0, 0);
+    assert_eq!(p_wsl_env.last().lang, "en");
+
+    // `settings set win-notify off` and `start-menu on/off`
+    let (code, _, _) = cli(&p, &["settings", "set", "win-notify", "off"], "");
+    assert_eq!(code, 0);
+    let (code, out, _) = cli(&p, &["settings", "get"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("off (settings.json)"), "{out}");
+
+    let (code, out, _) = cli(&p, &["settings", "set", "start-menu", "on"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("on ("), "{out}");
+    assert!(p.calls().contains(&"start_menu Place".to_owned()));
+
+    let (code, out, _) = cli(&p, &["settings", "set", "start-menu", "off"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("off ("), "{out}");
+    assert!(p.calls().contains(&"start_menu Remove".to_owned()));
+
+    // `color preview` sets win_notify = Some(false)
+    let (code, _, _) = cli(&p, &["color", "preview"], "");
+    assert_eq!(code, 0);
+    assert_eq!(p.last().win_notify, Some(false));
+
+    // Plain Linux without WSL reports unsupported
+    let linux = Fake::new(Os::Linux);
+    let (code, _, err) = cli(&linux, &["settings"], "");
+    assert_eq!(code, 1);
+    assert!(err.contains("Windows and from WSL"), "{err}");
+    // `--help` works everywhere
+    let (code, out, _) = cli(&linux, &["settings", "--help"], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("ask-reason settings"), "{out}");
 }

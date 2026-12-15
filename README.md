@@ -50,11 +50,16 @@ new one goes under the ones there, or into a column to their left when the scree
 Characters that are drawn as nothing or change the direction of text (U+202E and others) are shown as their code
 points (`<U+202E>`), so that a reason or a command cannot read as something else. The colors follow Windows' app mode
 (dark or light), using a warm amber/gold palette by default (`amber`, distinct from `op-reason`'s blue) that you can
-customize with `ask-reason color`; the language is English unless `ASK_REASON_LANG=ja`.
+customize with `ask-reason settings` or `ask-reason color`; the language is English by default and can be switched via
+`ask-reason settings` or `ASK_REASON_LANG=ja`.
 
 A rule can show a **toast** instead: a small card at the top left for four seconds.
 
-A window plays a notification sound when it appears (`crystal-ask` by default; change it with `ask-reason sound`, or turn it off with `off`). A toast plays no sound.
+A window plays a notification sound when it appears (`crystal-ask` by default; change it with `ask-reason settings` or
+`ask-reason sound`, or turn it off with `off`) and also posts a silent Windows notification (WinRT Toast) that clears
+automatically when the window closes (or stays in the Windows Notification Center if a waiting window times out). Both
+are configurable in `ask-reason settings`; test mode (`ASK_REASON_TEST_WINDOW=1`) always suppresses Windows
+notifications. A toast plays no sound.
 
 ## How it works
 
@@ -125,12 +130,14 @@ Start-Process msiexec.exe -ArgumentList "/i `"$msi`"" -Wait
 ```
 
 It asks for no administrator rights: it installs for your user only, in `%LOCALAPPDATA%\Programs\ask-reason` unless you
-choose another folder. Its Custom Setup page has two features:
+choose another folder. Its Custom Setup page has three features:
 
 - **ask-reason** (`Core`, needed): `ask-reason.exe`, `SKILL.md`, the READMEs, the changelog and the licenses, the files
   of `ask-reason-windows.zip`.
 - **Add to user PATH** (`PathExe`, on by default): adds the folder to your user `PATH`. Terminals and agents started
   afterwards run `ask-reason`; WSL finds `ask-reason.exe` after `wsl --shutdown`.
+- **Start Menu shortcut** (`StartMenuShortcut`, on by default): adds an **ask-reason** shortcut to your Start Menu that
+  opens the settings window (`ask-reason.exe settings`).
 
 To install it without its window (`/qn`), as a script does, wait for `msiexec`, which returns before it is done
 otherwise:
@@ -142,7 +149,8 @@ $p.ExitCode   # 0: installed
 
 After `/qn` you can add:
 
-- `ADDLOCAL=Core`: no `PATH` entry.
+- `ADDLOCAL=Core`: no `PATH` entry and no Start Menu shortcut (combine with `PathExe` or `StartMenuShortcut`, e.g.
+  `ADDLOCAL=Core,PathExe`).
 - `INSTALLFOLDER="<folder>"`: another folder.
 - `/l*v "<file>"`: a log, which says why it failed.
 
@@ -155,10 +163,10 @@ Afterwards:
 - **The same version again** is not installed again: Windows Installer opens the installed copy for a change (with its
   window: Change, Repair or Remove). Some changes need the MSI file it was installed from, and fail (1603) when that
   file is gone. To install the same version again, uninstall it first.
-- **To change the features** (the `PATH` entry), use **Settings → Apps → Installed apps → ask-reason → Modify**; it
-  does not need the MSI file. Or uninstall, and install again with other features.
+- **To change the features** (`PATH` entry or Start Menu shortcut), use **Settings → Apps → Installed apps →
+  ask-reason → Modify**; it does not need the MSI file. Or uninstall, and install again with other features.
 - **Uninstalling** (**Installed apps → ask-reason → Uninstall**, or the command above with `/x` in place of `/i` and
-  the MSI of the installed version) removes the installed files and the `PATH` entry. Your rules
+  the MSI of the installed version) removes the installed files, the `PATH` entry and the Start Menu shortcut. Your rules
   (`%LOCALAPPDATA%\ask-reason\rules.json`), settings (`%LOCALAPPDATA%\ask-reason\settings.json`) and the log stay. Remove the hooks from your agents' settings first: with
   `"onFailure": "block"`, Claude Code blocks every shell command once `ask-reason` is gone.
 - Use the installer or the zip, not both in one folder. When you move from the zip to the installer, remove the folder
@@ -362,6 +370,48 @@ reads it on each call and never writes it.
 A file with errors: the rules it gives with errors are left out (all of it, when it is not JSON), the hook warns on
 stderr, and `ask-reason rules` lists the errors and exits 2.
 
+## Settings window and Windows notifications
+
+On Windows (and from WSL via `ask-reason.exe`), `ask-reason` includes a native Win32 settings window (no system tray or
+background daemon is needed). You can open it in three ways:
+
+- **Start Menu**: click the **ask-reason** shortcut (installed by default with the MSI, or toggled in the settings
+  window).
+- **Command line (Windows and WSL)**: run `ask-reason settings` (WSL delegates to `ask-reason.exe settings`).
+- **Double-click**: double-click `ask-reason.exe` in Explorer (running `ask-reason` with no arguments inside a terminal
+  still prints usage help).
+
+If the settings window is already open, launching it again brings the existing window to the front. It follows Windows'
+Dark/Light mode and per-monitor DPI scaling.
+
+Settings managed in the window (and saved in `%LOCALAPPDATA%\ask-reason\settings.json`):
+
+- **Language** (`auto` / `en` / `ja`): controls the display language of windows and the settings UI. Priority order:
+  `ASK_REASON_LANG` > `settings.json` `"lang"` > English.
+- **Notification sound**: pick `default`, one of the 8 built-in presets, `off`, or browse for a custom `.wav` file, and
+  click **Test** to preview.
+- **Windows notification (WinRT Toast)**: ON by default, always silent (`<audio silent="true"/>`) so it never doubles up
+  with the custom notification sound. When a window opens, a synced notification appears; when the user clicks
+  Continue/Stop or the window closes normally, it is automatically cleared from both the screen and the Windows
+  Notification Center. If a waiting window times out without an answer, the notification remains in the Notification
+  Center as a record of what was missed. **Test mode (`ASK_REASON_TEST_WINDOW=1` / `show --test-window`) always
+  suppresses Windows notifications.** Priority order: test mode (always off) > `ASK_REASON_WIN_NOTIFY` > `settings.json`
+  `"win_notify"` > ON.
+- **Window colors**: switch between `normal`/`test` mode and `dark`/`light` theme, pick a preset, edit any of the 11
+  roles via the color picker or `#RRGGBB` input, open a silent **Preview** window, or reset to defaults.
+- **Start Menu shortcut** and **Open folder**: toggle the Start Menu shortcut (`ask-reason.lnk`), or open
+  `%LOCALAPPDATA%\ask-reason` (settings, rules, and logs) in Explorer.
+
+CLI subcommands (work on Windows and via WSL delegation):
+
+```sh
+ask-reason settings                       # open the settings window
+ask-reason settings get                   # show current language, sound, Windows notification, colors, Start menu
+ask-reason settings set lang ja           # auto | en | ja
+ask-reason settings set win-notify off    # on | off | default
+ask-reason settings set start-menu on     # on | off
+```
+
 ## Notification sound
 
 When a window opens (whether waiting or not), `ask-reason.exe` plays a notification sound asynchronously through Win32 `PlaySoundW`. A toast (`display: "toast"`) plays no sound.
@@ -451,8 +501,9 @@ windows without covering the screen:
 - The window opens **collapsed** as a compact card (~64–70 DIP tall); click its header strip to expand or fold again.
 - The caption is prefixed with `[TEST] ask-reason — `, a **`TEST`** badge and a dashed border are drawn, and the
   `colors.test` palette is used.
-- Combine with `ASK_REASON_SOUND=off` to silence notifications during test runs. On WSL, `ASK_REASON_TEST_WINDOW` is
-  forwarded to `ask-reason.exe` automatically.
+- Windows (WinRT Toast) notifications are always suppressed in test mode so automated test runs never clutter the
+  Notification Center. Combine with `ASK_REASON_SOUND=off` to silence audio as well. On WSL, `ASK_REASON_TEST_WINDOW`
+  and `ASK_REASON_WIN_NOTIFY` are forwarded to `ask-reason.exe` automatically.
 
 ## `run`, `show` and `close`
 
@@ -506,9 +557,9 @@ ask-reason log --all --json # everything left, one JSON object per call
 | Code | Meaning |
 | --- | --- |
 | the command's | `run`: the command ran |
-| 0 | `show`, `close`, `sound`, `color` and `hook` are done (the hook denies with its JSON answer, not with its exit code) |
-| 1 | the window could not open; `sound` or `color` failed to save or run; `hook` with wrong arguments (never 2) |
-| 2 | wrong arguments; errors in the rules file (`rules`) or settings file (`sound`, `color`) |
+| 0 | `show`, `close`, `sound`, `color`, `settings` and `hook` are done (the hook denies with its JSON answer, not with its exit code) |
+| 1 | the window could not open; `sound`, `color` or `settings` failed to save or run; `hook` with wrong arguments (never 2) |
+| 2 | wrong arguments; errors in the rules file (`rules`) or settings file (`sound`, `color`, `settings`) |
 | 3 | `run --wait`, `show --wait`: Stop, or no answer in time |
 | 126 | `run`: the command was found but could not start |
 | 127 | the command, or `ask-reason.exe` (from WSL), was not found |
@@ -518,10 +569,11 @@ ask-reason log --all --json # everything left, one JSON object per call
 | Variable | Meaning |
 | --- | --- |
 | `ASK_REASON` | the reason of `run` and `show`; written before a command, the reason the hook reads |
-| `ASK_REASON_LANG` | `en` (default) or `ja` |
+| `ASK_REASON_LANG` | `en` or `ja` (overrides `settings.json` `"lang"`; default: English) |
 | `ASK_REASON_RULES` | the path of the rules file |
 | `ASK_REASON_SOUND` | notification sound (`default`, `off`, a preset name, or an absolute Windows `.wav` path) |
-| `ASK_REASON_TEST_WINDOW` | set to `1` to open windows in test mode (collapsed initially, `[TEST]` badge, `colors.test` palette) |
+| `ASK_REASON_WIN_NOTIFY` | silent Windows notification (`on` or `off`; overrides `settings.json` `"win_notify"`; always suppressed in test mode) |
+| `ASK_REASON_TEST_WINDOW` | set to `1` to open windows in test mode (collapsed initially, `[TEST]` badge, `colors.test` palette, Windows notifications suppressed) |
 | `ASK_REASON_EXE` | WSL: the path of `ask-reason.exe` (default: found in `PATH`) |
 
 ## What it does not stop

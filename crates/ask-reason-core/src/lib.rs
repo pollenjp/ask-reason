@@ -17,6 +17,7 @@ pub mod reason;
 pub mod request;
 pub mod retry;
 pub mod rules;
+pub mod settings;
 pub mod shell;
 pub mod sound;
 pub mod text;

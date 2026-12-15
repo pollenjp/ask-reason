@@ -138,9 +138,11 @@ pub fn main() -> i32 {
         end
     });
     super::sound::play_for_window(&req);
+    let mut notify = super::win_notify::start_for_window(&req);
     ev.ready.set();
     let mut waiting = req.wait;
     let mut expire = (!req.wait).then(|| Instant::now() + Duration::from_secs(req.expire));
+    let mut keep_notify = false;
     loop {
         let mut handles = vec![ev.close.handle()];
         handles.extend(watch.handle());
@@ -158,6 +160,7 @@ pub fn main() -> i32 {
         if waiting {
             match w.answer() {
                 Some(Answer::Continue) => {
+                    notify.hide();
                     ev.cont.set();
                     waiting = false;
                     w.set_answered();
@@ -168,6 +171,8 @@ pub fn main() -> i32 {
                     break;
                 }
                 None if deadline.is_some_and(|d| Instant::now() >= d) => {
+                    // Timed out (missed by the user): keep the notification in the Notification Center.
+                    keep_notify = true;
                     ev.timeout.set();
                     break;
                 }
@@ -180,11 +185,22 @@ pub fn main() -> i32 {
             }
             continue;
         }
-        if !w.is_open() || expire.is_some_and(|t| Instant::now() >= t) {
+        if !w.is_open() {
+            break;
+        }
+        if expire.is_some_and(|t| Instant::now() >= t) {
+            if !req.wait {
+                // Non-waiting window expired without being closed by the caller: keep as missed history.
+                keep_notify = true;
+            }
             break;
         }
     }
+    if !keep_notify {
+        notify.hide();
+    }
     w.leave();
     drop(w);
+    notify.finish();
     0
 }

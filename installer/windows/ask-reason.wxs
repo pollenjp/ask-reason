@@ -82,9 +82,9 @@
           <Directory Id="INSTALLFOLDER" Name="ask-reason" />
         </Directory>
       </Directory>
+      <Directory Id="ProgramMenuFolder" />
     </Directory>
 
-    <!-- No shortcut: ask-reason has no window of its own to open -->
     <Feature Id="Core"
              Title="ask-reason"
              Description="ask-reason.exe, the guide for agents (SKILL.md), the READMEs, the changelog and the licenses."
@@ -101,6 +101,14 @@
                Level="1"
                AllowAdvertise="no">
         <ComponentRef Id="UserPath" />
+      </Feature>
+
+      <Feature Id="StartMenuShortcut"
+               Title="Start Menu shortcut"
+               Description="Adds an ask-reason shortcut (opens the settings window) to your Start Menu."
+               Level="1"
+               AllowAdvertise="no">
+        <ComponentRef Id="StartMenuShortcutComp" />
       </Feature>
     </Feature>
 
@@ -144,6 +152,26 @@
         <RegistryValue Root="HKCU"
                        Key="Software\pollenjp\ask-reason"
                        Name="PathExe"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Matches crates/ask-reason-win/src/win/settings/shortcut.rs (ask-reason.lnk opens the settings window). -->
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcutComp" Guid="B8C4F2A1-6E3D-4B9A-9D5E-1C7F8A2E4B63">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="ask-reason"
+                  Description="ask-reason settings"
+                  Target="[INSTALLFOLDER]ask-reason.exe"
+                  Arguments="settings"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Show="minimized"
+                  Advertise="no" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\pollenjp\ask-reason"
+                       Name="StartMenuShortcut"
                        Type="integer"
                        Value="1"
                        KeyPath="yes" />

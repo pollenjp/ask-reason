@@ -284,6 +284,24 @@ pub fn toast(req: &Request, lang: Lang) -> Toast {
     }
 }
 
+/// Lines shown in a Windows (WinRT Toast) notification for `req`.
+pub fn win_notify_lines(req: &Request, lang: Lang) -> Vec<String> {
+    let t = toast(req, lang);
+    let title = if t.line1.is_empty() {
+        "ask-reason".to_owned()
+    } else {
+        format!("ask-reason — {}", t.line1)
+    };
+    let mut lines = vec![title];
+    if !t.line2.is_empty() {
+        lines.push(t.line2);
+    }
+    if !t.line3.is_empty() {
+        lines.push(t.line3);
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +347,8 @@ mod tests {
             command_chars: 22,
             sound: None,
             test_window: false,
+            lang_from_env: false,
+            win_notify: None,
         }
     }
 
@@ -507,5 +527,22 @@ mod tests {
         assert_eq!(t.line1, "Administrator rights (UAC).");
         assert_eq!(t.line2, "restart the print spooler");
         assert_eq!(t.line3, "Claude Code · o/app (fix/spool)");
+    }
+
+    #[test]
+    fn win_notify_lines_include_app_prefix_and_sanitize() {
+        let mut r = req();
+        r.reason = Some("restart\u{202E}spooler".into());
+        let lines = win_notify_lines(&r, Lang::En);
+        assert_eq!(
+            lines,
+            vec![
+                "ask-reason — Administrator rights (UAC).",
+                "restart<U+202E>spooler",
+                "Claude Code · o/app (fix/spool)",
+            ]
+        );
+        let ja = win_notify_lines(&r, Lang::Ja);
+        assert_eq!(ja[0], "ask-reason — 管理者の権限 (UAC) を求めます。");
     }
 }

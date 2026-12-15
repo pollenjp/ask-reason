@@ -47,12 +47,15 @@ ask-reason は、エージェントの理由と呼び出しの事実を先に見
 
 何も描かれない字や、字の向きを変える字 (U+202E など) は、その番号 (`<U+202E>`) で出します。理由やコマンドが別のものに
 読めないようにするためです。色は Windows のアプリのモード (暗い・明るい) に合わせ、既定では温かみのあるアンバー / ゴールド系
-(`amber`。青基調の `op-reason` と見分けやすい) を使い、`ask-reason color` で細かく変えられます。言語は英語で、`ASK_REASON_LANG=ja`
-なら日本語です。
+(`amber`。青基調の `op-reason` と見分けやすい) を使い、`ask-reason settings` や `ask-reason color` で細かく変えられます。言語は
+既定で英語で、`ask-reason settings` または `ASK_REASON_LANG=ja` で日本語に切り替えられます。
 
 規則によっては、ウィンドウの代わりに**トースト** (画面の左上に 4 秒出る小さなカード) を出します。
 
-ウィンドウが開くときは通知音が鳴ります (既定は `crystal-ask`。`ask-reason sound` で変えられ、`off` で消せます)。トーストでは鳴りません。
+ウィンドウが開くときは通知音が鳴り (既定は `crystal-ask`。`ask-reason settings` や `ask-reason sound` で変えられ、`off` で
+消せます)、あわせてサイレントの Windows 通知 (WinRT Toast) も出ます。Windows 通知はウィンドウを閉じると画面と通知センターから
+自動で消え、待機ウィンドウがタイムアウトで見逃された場合だけ履歴として残ります (テストモード時は常に抑制されます)。トーストでは
+通知音も Windows 通知も出しません。
 
 ## しくみ
 
@@ -123,12 +126,14 @@ Start-Process msiexec.exe -ArgumentList "/i `"$msi`"" -Wait
 ```
 
 管理者権限は求めません: 自分のユーザーにだけ、`%LOCALAPPDATA%\Programs\ask-reason` (別のフォルダーも選べます) に
-入れます。Custom Setup の画面に feature が 2 つあります:
+入れます。Custom Setup の画面に feature が 3 つあります:
 
 - **ask-reason** (`Core`、必須): `ask-reason.exe`、`SKILL.md`、README、変更履歴、ライセンス。
   `ask-reason-windows.zip` と同じファイルです。
 - **Add to user PATH** (`PathExe`、既定でオン): フォルダーをユーザーの `PATH` に足します。後から起こした端末と
   エージェントが `ask-reason` を呼べ、WSL は `wsl --shutdown` の後に `ask-reason.exe` を見つけます。
+- **Start Menu shortcut** (`StartMenuShortcut`、既定でオン): スタートメニューに **ask-reason** のショートカット
+  (`ask-reason.exe settings` で設定画面を開く) を登録します。
 
 画面を出さずに (`/qn`) スクリプトから入れるときは、`msiexec` を待ちます (待たないと、終わる前に戻ります):
 
@@ -139,7 +144,7 @@ $p.ExitCode   # 0: 入った
 
 `/qn` の後ろに足せるもの:
 
-- `ADDLOCAL=Core`: `PATH` に足さない。
+- `ADDLOCAL=Core`: `PATH` にもスタートメニューにも足さない (`ADDLOCAL=Core,PathExe` のように組み合わせて選べます)。
 - `INSTALLFOLDER="<フォルダー>"`: 別のフォルダーに入れる。
 - `/l*v "<ファイル>"`: 記録を書く (落ちたわけが分かる)。
 
@@ -151,10 +156,10 @@ $p.ExitCode   # 0: 入った
 - **同じ版をもう一度**入れても、入れ直しにはなりません: Windows Installer は入っている版を変更のために開きます (画面では
   Change・Repair・Remove)。変更によっては入れたときの MSI のファイルが要り、そのファイルが消えていると 1603 で
   落ちます。同じ版を入れ直すときは、先にアンインストールします。
-- **feature を変える** (`PATH` に足すかどうか) ときは、**設定 → アプリ → インストールされているアプリ → ask-reason →
-  変更** から。MSI のファイルは要りません。アンインストールして、別の feature で入れ直してもかまいません。
+- **feature を変える** (`PATH` やスタートメニューのショートカット) ときは、**設定 → アプリ → インストールされているアプリ →
+  ask-reason → 変更** から。MSI のファイルは要りません。アンインストールして、別の feature で入れ直してもかまいません。
 - **アンインストール** (**インストールされているアプリ → ask-reason → アンインストール**、または上のコマンドの `/i` を
-  `/x` にして、入っている版の MSI で) で、入れたファイルと `PATH` の行が外れます。規則
+  `/x` にして、入っている版の MSI で) で、入れたファイル・`PATH` の行・スタートメニューのショートカットが外れます。規則
   (`%LOCALAPPDATA%\ask-reason\rules.json`)・設定 (`%LOCALAPPDATA%\ask-reason\settings.json`)・記録は残ります。先にエージェントの設定から hook を外してください:
   `"onFailure": "block"` のとき、`ask-reason` が無いと Claude Code はシェルのコマンドを全部止めます。
 - インストーラーと zip は、同じフォルダーで混ぜずにどちらかにします。zip からインストーラーへ移るときは、zip のために
@@ -355,6 +360,41 @@ Antigravity の呼び出しの要約が理由になります。規則は既定�
 誤りのあるファイル: 誤りのある規則は使いません (JSON でなければ全部)。hook は stderr に注意を出し、`ask-reason rules` は
 誤りを出して終了コード 2 で終わります。
 
+## 設定画面と Windows 通知
+
+Windows (および WSL からの `ask-reason.exe` 経由) では、Win32 ネイティブの設定画面を使えます (`ask-reason` に常駐プロセスは
+無いため、システムトレイアイコンは置きません)。開き方は 3 つあります:
+
+- **スタートメニュー**: **ask-reason** のショートカットをクリック (MSI で既定登録、設定画面からも ON/OFF 可能)。
+- **コマンドライン (Windows / WSL)**: `ask-reason settings` を実行 (WSL からは `ask-reason.exe settings` へ委譲)。
+- **ダブルクリック**: エクスプローラー等から `ask-reason.exe` を直接ダブルクリック (ターミナルから引数なしで実行した場合は従来どおりヘルプを出します)。
+
+すでに設定画面が開いているときは新しく開かず既存ウィンドウを前面に出します。Windows の Dark / Light テーマとモニターごとの
+DPI スケーリングに追従します。
+
+設定画面で管理できる項目 (`%LOCALAPPDATA%\ask-reason\settings.json` に保存):
+
+- **言語** (`auto` / `en` / `ja`): ウィンドウと設定画面の表示言語。優先順位: `ASK_REASON_LANG` > `settings.json` の `"lang"` > 英語。
+- **通知音**: `default`・内蔵 8 音・`off`・任意の `.wav` ファイル選択ダイアログと **試聴** ボタン。
+- **Windows 通知 (WinRT Toast)**: 既定 ON。カスタム通知音と二重鳴動しないよう常にサイレント (`<audio silent="true"/>`) で出し、
+  ウィンドウのユーザー操作や終了と同時に画面・通知センターから自動消去します。待機ウィンドウがタイムアウト (見逃し) で閉じた場合だけ
+  通知センターに履歴を残します。**テストモード (`ASK_REASON_TEST_WINDOW=1` / `show --test-window`) では常に抑制されます。**
+  優先順位: テストモード (常に OFF) > 環境変数 `ASK_REASON_WIN_NOTIFY` > `settings.json` の `"win_notify"` > ON。
+- **ウィンドウ配色**: `normal` / `test` モードと `dark` / `light` テーマの切替、プリセット選択、11 ロールそれぞれのカラーピッカー /
+  `#RRGGBB` 編集、無音の **プレビュー** ウィンドウ起動、リセット。
+- **スタートメニューとフォルダ**: スタートメニューショートカット (`ask-reason.lnk`) の登録 ON/OFF と、設定・ルール・ログのフォルダ
+  (`%LOCALAPPDATA%\ask-reason`) をエクスプローラーで開くボタン。
+
+CLI からも確認・変更できます (Windows・WSL 共通):
+
+```sh
+ask-reason settings                       # 設定画面を開く
+ask-reason settings get                   # 言語・通知音・Windows 通知・配色・スタートメニューの現在値を出す
+ask-reason settings set lang ja           # auto | en | ja
+ask-reason settings set win-notify off    # on | off | default
+ask-reason settings set start-menu on     # on | off
+```
+
 ## 通知音
 
 ウィンドウが開くとき (待つ窓・待たない窓のどちらも)、`ask-reason.exe` は Win32 の `PlaySoundW` で通知音を非同期再生します。トースト (`display: "toast"`) では鳴りません。
@@ -442,7 +482,9 @@ ask-reason color preview --test                          # テスト時のプレ
 
 - ウィンドウは**折りたたまれた状態** (高さ約 64〜70 DIP の小さなカード) で開きます。ヘッダー帯をクリックすれば展開・再折りたたみできます。
 - キャプションの先頭に `[TEST] ask-reason — ` が付き、**`TEST`** バッジ・破線枠・`colors.test` パレットで通常時と一目で区別できます。
-- テスト実行時は `ASK_REASON_SOUND=off` を併用すると通知音も無音にできます。WSL からも `ASK_REASON_TEST_WINDOW` は自動で引き継がれます。
+- テストモード時は Windows 通知 (WinRT Toast) も自動で抑制されるため、自動テストで通知センターが溢れません。テスト実行時は
+  `ASK_REASON_SOUND=off` を併用すると通知音も無音にできます。WSL からも `ASK_REASON_TEST_WINDOW` と `ASK_REASON_WIN_NOTIFY` は
+  自動で引き継がれます。
 
 ## `run`・`show`・`close`
 
@@ -495,9 +537,9 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 | コード | 意味 |
 | --- | --- |
 | コマンドのもの | `run`: コマンドが動いた |
-| 0 | `show`・`close`・`sound`・`color`・`hook` が済んだ (hook は断るときも 0 で、答えの JSON で断る) |
-| 1 | ウィンドウを開けなかった。`sound` や `color` の保存・実行に失敗した。引数の誤った `hook` (2 は使わない) |
-| 2 | 引数の誤り・規則のファイル (`rules`) や設定ファイル (`sound`・`color`) の誤り |
+| 0 | `show`・`close`・`sound`・`color`・`settings`・`hook` が済んだ (hook は断るときも 0 で、答えの JSON で断る) |
+| 1 | ウィンドウを開けなかった。`sound`・`color`・`settings` の保存・実行に失敗した。引数の誤った `hook` (2 は使わない) |
+| 2 | 引数の誤り・規則のファイル (`rules`) や設定ファイル (`sound`・`color`・`settings`) の誤り |
 | 3 | `run --wait`・`show --wait` で「やめる」・時間切れ |
 | 126 | `run`: コマンドは見つかったが起動できない |
 | 127 | コマンドか、(WSL からの) `ask-reason.exe` が見つからない |
@@ -507,10 +549,11 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 | 変数 | 意味 |
 | --- | --- |
 | `ASK_REASON` | `run` と `show` の理由。コマンドの前に書けば hook が読む理由 |
-| `ASK_REASON_LANG` | `en` (既定) か `ja` |
+| `ASK_REASON_LANG` | `en` か `ja` (`settings.json` の `"lang"` より優先。既定: 英語) |
 | `ASK_REASON_RULES` | 規則のファイルのパス |
 | `ASK_REASON_SOUND` | 通知音 (`default`・`off`・プリセット名・Windows の `.wav` 絶対パス) |
-| `ASK_REASON_TEST_WINDOW` | `1` にするとテストモードで開く (初期折りたたみ・`[TEST]` バッジ・`colors.test` パレット) |
+| `ASK_REASON_WIN_NOTIFY` | サイレント Windows 通知 (`on` か `off`。`settings.json` の `"win_notify"` より優先。テストモード時は常に抑制) |
+| `ASK_REASON_TEST_WINDOW` | `1` にするとテストモードで開く (初期折りたたみ・`[TEST]` バッジ・`colors.test` パレット・Windows 通知を抑制) |
 | `ASK_REASON_EXE` | WSL: `ask-reason.exe` のパス (既定: `PATH` から探す) |
 
 ## 止められないもの

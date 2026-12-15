@@ -335,6 +335,8 @@ mod tests {
             command_chars: 13,
             sound: None,
             test_window: false,
+            lang_from_env: false,
+            win_notify: None,
         }
     }
 
