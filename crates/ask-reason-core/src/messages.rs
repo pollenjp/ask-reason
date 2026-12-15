@@ -24,6 +24,8 @@ pub fn usage(lang: Lang) -> &'static str {
       Lists the calls of the last day (or of the period).
   ask-reason sound [get|set <value>|list|test [value]]
       Shows, sets, lists or tests the notification sound played when a window opens.
+  ask-reason color [get|set|reset|list|preview]
+      Shows, sets, resets, lists or previews the window color palette.
   ask-reason --skill | --version | --help
 
 Options of run and show:
@@ -41,9 +43,11 @@ Options of show only:
   --pid <pid>         the process whose end closes the window (default: the parent process)
   --session <id>      the agent's session
   --cwd <dir>         the directory to show (default: the current one)
+  --test-window       open in test mode (collapsed initially, [TEST] badge, test palette)
 
 Environment: ASK_REASON (the reason), ASK_REASON_LANG (en or ja), ASK_REASON_RULES (the rules file),
-ASK_REASON_SOUND (the notification sound), ASK_REASON_EXE (WSL: the path of ask-reason.exe).
+ASK_REASON_SOUND (the notification sound), ASK_REASON_TEST_WINDOW (1 for test mode),
+ASK_REASON_EXE (WSL: the path of ask-reason.exe).
 "
         }
         Lang::Ja => {
@@ -62,6 +66,8 @@ ASK_REASON_SOUND (the notification sound), ASK_REASON_EXE (WSL: the path of ask-
       直近 1 日 (か、その期間) の呼び出しを出します。
   ask-reason sound [get|set <値>|list|test [値]]
       ウィンドウが開くときの通知音を表示・設定・一覧・試聴します。
+  ask-reason color [get|set|reset|list|preview]
+      ウィンドウのカラー設定を表示・設定・リセット・一覧・プレビューします。
   ask-reason --skill | --version | --help
 
 run と show のオプション:
@@ -79,9 +85,10 @@ show だけのオプション:
   --pid <pid>         終わったらウィンドウを閉じる process (既定: 親の process)
   --session <id>      エージェントの会話の id
   --cwd <dir>         見せるディレクトリ (既定: 今のディレクトリ)
+  --test-window       テストモードで開く (初期折りたたみ・[TEST] バッジ・テスト専用色)
 
 環境変数: ASK_REASON (理由)・ASK_REASON_LANG (en か ja)・ASK_REASON_RULES (規則のファイル)・
-ASK_REASON_SOUND (通知音)・ASK_REASON_EXE (WSL: ask-reason.exe のパス)。
+ASK_REASON_SOUND (通知音)・ASK_REASON_TEST_WINDOW (1 でテストモード)・ASK_REASON_EXE (WSL: ask-reason.exe のパス)。
 "
         }
     }
@@ -124,6 +131,51 @@ pub fn sound_unsupported(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "ask-reason plays notification sounds on Windows and from WSL only",
         Lang::Ja => "ask-reason が通知音を鳴らせるのは Windows と WSL だけです",
+    }
+}
+
+pub fn color_usage(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Usage:
+  ask-reason color [get [--mode normal|test] [--theme dark|light]]
+      Show the current color presets and resolved role colors
+  ask-reason color set <normal|test> preset <default|amber|blue|teal|purple|slate|test>
+      Set the palette preset for normal or test mode
+  ask-reason color set <normal|test> <dark|light> <role> <#RRGGBB|default>
+      Override one color role (or restore it to the preset default)
+  ask-reason color reset [normal|test]
+      Reset color settings to defaults (both modes or one mode)
+  ask-reason color list
+      List available presets and the 11 configurable color roles
+  ask-reason color preview [--test]
+      Open a preview window with the current normal or test color settings
+"
+        }
+        Lang::Ja => {
+            "使い方:
+  ask-reason color [get [--mode normal|test] [--theme dark|light]]
+      今のカラー設定 (プリセットと各ロールの実効色) を出します
+  ask-reason color set <normal|test> preset <default|amber|blue|teal|purple|slate|test>
+      通常時またはテスト時のプリセットを設定します
+  ask-reason color set <normal|test> <dark|light> <role> <#RRGGBB|default>
+      ロールごとの色を上書きします (default でプリセット既定へ戻します)
+  ask-reason color reset [normal|test]
+      カラー設定を既定に戻します (省略時は両方)
+  ask-reason color list
+      利用可能なプリセットと 11 ロールを一覧します
+  ask-reason color preview [--test]
+      今のカラー設定でプレビューウィンドウを開きます (--test でテスト時)
+"
+        }
+    }
+}
+
+/// Why color settings commands are unavailable: on Linux without WSL.
+pub fn color_unsupported(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "ask-reason configures window colors on Windows and from WSL only",
+        Lang::Ja => "ask-reason がウィンドウのカラーを設定できるのは Windows と WSL だけです",
     }
 }
 

@@ -148,4 +148,24 @@ impl Platform for Unix {
         };
         Some(wsl::sound(&exe, args, out, err))
     }
+
+    fn color_remote(
+        &self,
+        args: &[String],
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> Option<i32> {
+        self.wsl.as_ref()?;
+        let lang = ask_reason_core::lang::resolve(&|k| self.env(k));
+        let Some(exe) = self.exe() else {
+            let _ = writeln!(
+                err,
+                "{}{}",
+                ask_reason_core::messages::PREFIX,
+                ask_reason_core::messages::exe_missing(lang)
+            );
+            return Some(EXIT_NOT_FOUND);
+        };
+        Some(wsl::color(&exe, args, out, err))
+    }
 }

@@ -3,6 +3,7 @@
 //! secrets in commands ([`mask`]).
 
 pub mod app;
+pub mod color;
 pub mod hook;
 pub mod invisible;
 pub mod json;

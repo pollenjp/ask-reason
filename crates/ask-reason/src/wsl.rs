@@ -140,11 +140,18 @@ fn failure(o: &Output) -> String {
 /// Opens the window of `req` (which does not wait) through `exe`.
 pub fn show(exe: &Path, req: &Request) -> Shown {
     let json = req.to_json();
+    let mut wslenv: Vec<&str> = Vec::new();
+    if std::env::var(ask_reason_core::color::ENV_TEST_WINDOW)
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_TEST_WINDOW/u");
+    }
     match run_exe(
         exe,
         &["show", "--payload-env"],
         Some(&json),
-        &[],
+        &wslenv,
         Duration::from_secs(30),
     ) {
         Err(e) => Shown::No(NoWindow::Failed(e)),
@@ -162,9 +169,16 @@ pub fn show(exe: &Path, req: &Request) -> Shown {
 /// Opens the window of `req` (which waits) through `exe` and returns its answer.
 pub fn ask(exe: &Path, req: &Request) -> Asked {
     let json = req.to_json();
+    let mut wslenv: Vec<&str> = Vec::new();
+    if std::env::var(ask_reason_core::color::ENV_TEST_WINDOW)
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_TEST_WINDOW/u");
+    }
     // past the time to answer, a little: a hook's timeout (90 s in the README) must not run out first
     let limit = Duration::from_secs(req.timeout + 15);
-    match run_exe(exe, &["show", "--payload-env"], Some(&json), &[], limit) {
+    match run_exe(exe, &["show", "--payload-env"], Some(&json), &wslenv, limit) {
         Err(e) => Asked::No(NoWindow::Failed(e)),
         Ok(o) => {
             let answer = o.out.lines().nth(1).map(str::trim).unwrap_or("");
@@ -207,6 +221,44 @@ pub fn sound(exe: &Path, args: &[String], out: &mut dyn Write, err: &mut dyn Wri
         .is_some_and(|v| !v.is_empty())
     {
         wslenv.push("ASK_REASON_SOUND/u");
+    }
+    match run_exe(exe, &argv, None, &wslenv, Duration::from_secs(30)) {
+        Err(e) => {
+            let _ = writeln!(err, "{}{e}", ask_reason_core::messages::PREFIX);
+            1
+        }
+        Ok(o) => {
+            let _ = out.write_all(o.out.as_bytes());
+            let _ = err.write_all(o.err.as_bytes());
+            match o.code {
+                Some(c) => c,
+                None => {
+                    let _ = writeln!(err, "{}{}", ask_reason_core::messages::PREFIX, failure(&o));
+                    1
+                }
+            }
+        }
+    }
+}
+
+/// Delegates `ask-reason color <args>` to `exe` on Windows, forwarding `ASK_REASON_LANG` and
+/// `ASK_REASON_TEST_WINDOW` when set in WSL.
+pub fn color(exe: &Path, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut argv: Vec<&str> = Vec::with_capacity(1 + args.len());
+    argv.push("color");
+    argv.extend(args.iter().map(String::as_str));
+    let mut wslenv: Vec<&str> = Vec::new();
+    if std::env::var("ASK_REASON_LANG")
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_LANG/u");
+    }
+    if std::env::var(ask_reason_core::color::ENV_TEST_WINDOW)
+        .ok()
+        .is_some_and(|v| !v.is_empty())
+    {
+        wslenv.push("ASK_REASON_TEST_WINDOW/u");
     }
     match run_exe(exe, &argv, None, &wslenv, Duration::from_secs(30)) {
         Err(e) => {

@@ -26,18 +26,18 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1DCRenderTarget,
-    ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS,
     DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
-    IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -66,23 +66,31 @@ use windows_numerics::Vector2;
 
 use super::{screen, stack, wintheme};
 use crate::placement::{self, Corner};
-use crate::theme::{self, Palette, Rgb, Theme};
+use crate::theme::{self, ColorMode, ColorSettings, Palette, Rgb, Theme};
 
 // The frame and the margins (DIPs).
 pub const OUTER_WIDTH: f32 = 500.0;
 const PAD_LEFT: f32 = 16.0;
 const PAD_RIGHT: f32 = 16.0;
-const PAD_TOP: f32 = 12.0;
+const HEADER_PAD_Y: f32 = 12.0;
 /// Below the buttons: the tests click `BUTTON_H / 2 + PAD_BOTTOM` DIPs above the client area's bottom.
 pub const PAD_BOTTOM: f32 = 12.0;
 const SCREEN_MARGIN: f32 = 16.0;
 /// Between two windows of the column.
 const STACK_GAP: f32 = 8.0;
 const SECTION_GAP: f32 = 12.0;
-// The header.
+// The header strip and accordion toggle.
 const TILE: f32 = 28.0;
 const TILE_RADIUS: f32 = 7.0;
 const TILE_GAP: f32 = 10.0;
+const BADGE_H: f32 = 20.0;
+const BADGE_PAD_X: f32 = 7.0;
+const BADGE_RADIUS: f32 = 5.0;
+const BADGE_GAP: f32 = 6.0;
+const CHEVRON_SIZE: f32 = 24.0;
+const CHEVRON_RADIUS: f32 = 6.0;
+const CHEVRON_GAP: f32 = 8.0;
+const COLLAPSED_MIN_H: f32 = 64.0;
 // Font sizes (DIPs).
 const TITLE_SIZE: f32 = 14.0;
 const REASON_SIZE: f32 = 17.0;
@@ -166,6 +174,7 @@ pub fn color(c: Rgb, alpha: f32) -> D2D1_COLOR_F {
 /// A role of the palette, resolved at each draw: the theme may change while the window is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ink {
+    HeaderBg,
     Text,
     Secondary,
     Tertiary,
@@ -187,10 +196,13 @@ enum Ink {
     PicScreen,
     PicFrame,
     PicWindow,
+    TestPillBg,
+    TestPillFg,
 }
 
 impl Ink {
-    const ALL: [Ink; 21] = [
+    const ALL: [Ink; 24] = [
+        Ink::HeaderBg,
         Ink::Text,
         Ink::Secondary,
         Ink::Tertiary,
@@ -212,10 +224,13 @@ impl Ink {
         Ink::PicScreen,
         Ink::PicFrame,
         Ink::PicWindow,
+        Ink::TestPillBg,
+        Ink::TestPillFg,
     ];
 
     fn rgb(self, p: &Palette) -> Rgb {
         match self {
+            Ink::HeaderBg => p.header_bg,
             Ink::Text => p.text,
             Ink::Secondary => p.secondary,
             Ink::Tertiary => p.tertiary,
@@ -237,6 +252,8 @@ impl Ink {
             Ink::PicScreen => p.pic_screen,
             Ink::PicFrame => p.pic_frame,
             Ink::PicWindow => p.pic_window,
+            Ink::TestPillBg => p.test_pill_bg,
+            Ink::TestPillFg => p.test_pill_fg,
         }
     }
 }
@@ -283,14 +300,27 @@ struct ButtonAt {
     label: Label,
 }
 
-/// The countdown: its bar, and where the line of the seconds left goes (laid out again each second).
-struct CountdownAt {
-    bar: Rect,
+/// The countdown text (omitted while collapsed).
+struct CountdownText {
     x: f32,
     y: f32,
     w: f32,
     /// The line with `{0}` for the seconds.
     template: String,
+}
+
+/// The countdown: its bar, and where the line of the seconds left goes (laid out again each second).
+struct CountdownAt {
+    bar: Rect,
+    rounded: bool,
+    text: Option<CountdownText>,
+}
+
+/// What a mouse click hits inside the client area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Header,
+    Button(usize),
 }
 
 /// Everything the window draws.
@@ -299,6 +329,10 @@ struct Layout {
     labels: Vec<Label>,
     buttons: Vec<ButtonAt>,
     countdown: Option<CountdownAt>,
+    /// The clickable accordion header strip.
+    header_rect: Rect,
+    /// The toggle chevron box inside the header strip (for press feedback).
+    chevron_rect: Rect,
     /// The client area's height (DIPs).
     height: f32,
     /// The height of the command's text.
@@ -324,6 +358,7 @@ struct Fonts {
     f12b: IDWriteTextFormat,
     f11: IDWriteTextFormat,
     f10: IDWriteTextFormat,
+    f10b: IDWriteTextFormat,
     m12: IDWriteTextFormat,
 }
 
@@ -341,9 +376,41 @@ impl Fonts {
             f12b: format(&dw, bold, 12.0, &loc)?,
             f11: format(&dw, normal, 11.0, &loc)?,
             f10: format(&dw, normal, 10.0, &loc)?,
+            f10b: format(&dw, bold, 10.5, &loc)?,
             m12: format_in(&dw, mono, normal, CODE_SIZE, &loc)?,
             dw,
         })
+    }
+
+    /// One single line of text in `fmt`, cut with `…` at `max_w`.
+    fn one_line(
+        &self,
+        fmt: &IDWriteTextFormat,
+        s: &str,
+        max_w: f32,
+    ) -> Result<(IDWriteTextLayout, f32, f32)> {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: DirectWrite copies the text; the trimming sign is made for this format; out parameters on the stack.
+        unsafe {
+            let layout = self.dw.CreateTextLayout(&wide, fmt, max_w.max(1.0), 40.0)?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let sign = self.dw.CreateEllipsisTrimmingSign(fmt)?;
+            layout.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                },
+                &sign,
+            )?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            Ok((
+                layout,
+                m.widthIncludingTrailingWhitespace.min(max_w.max(1.0)),
+                m.height,
+            ))
+        }
     }
 
     /// A text laid out in `fmt`, wrapped at `max_w`: the layout, its width and height.
@@ -629,10 +696,175 @@ impl Builder<'_> {
         });
         Ok((box_h, code_h))
     }
+    /// A small pill badge with centered text; returns its width.
+    fn badge(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        fill: Ink,
+        fg: Ink,
+        stroke: Option<Ink>,
+    ) -> Result<f32> {
+        let (layout, tw, th) = self.f.one_line(&self.f.f10b, text, NO_WRAP)?;
+        let w = tw + 2.0 * BADGE_PAD_X;
+        self.rect(
+            rect(x, y, w, BADGE_H),
+            BADGE_RADIUS,
+            Some((fill, 1.0)),
+            stroke.map(|s| (s, 1.0)),
+        );
+        self.labels.push(Label {
+            layout,
+            x: x + BADGE_PAD_X,
+            y: y + (BADGE_H - th) / 2.0,
+            ink: fg,
+            tints: Vec::new(),
+            clip: None,
+        });
+        Ok(w)
+    }
+
+    /// The clickable accordion header strip: tile, `ask-reason` badge (and `TEST` badge in test mode), heading,
+    /// subtitle or 1-line collapsed reason summary, time (when expanded), and the right-hand collapse/expand toggle.
+    fn header(&mut self, v: &View, collapsed: bool) -> Result<(Rect, Rect, f32)> {
+        let client_w = PAD_LEFT + self.width + PAD_RIGHT;
+        let x0 = PAD_LEFT;
+        let right = self.right();
+        let chevron_x = right - CHEVRON_SIZE;
+        let hdr_right = chevron_x - CHEVRON_GAP;
+        let tx = x0 + TILE + TILE_GAP;
+        let mid_w = (hdr_right - tx).max(40.0);
+
+        let (row2_text, row2_ink) = if collapsed {
+            match &v.reason {
+                Some(r) => (r.as_str(), Ink::Secondary),
+                None => (v.no_reason.as_str(), Ink::Caution),
+            }
+        } else {
+            (v.subtitle.as_str(), Ink::Secondary)
+        };
+        let (row2_layout, _, row2_h) = self.f.one_line(&self.f.f11, row2_text, mid_w)?;
+        let row_gap = 4.0;
+        let text_block_h = BADGE_H + row_gap + row2_h;
+        let content_h = text_block_h.max(TILE);
+        let header_h = (HEADER_PAD_Y * 2.0 + content_h).max(COLLAPSED_MIN_H);
+
+        let header_rect = rect(0.0, 0.0, client_w, header_h);
+        self.rect(header_rect, 0.0, Some((Ink::HeaderBg, 1.0)), None);
+        if !collapsed {
+            self.line(
+                (0.0, header_h - 0.5),
+                (client_w, header_h - 0.5),
+                Ink::Line,
+                1.0,
+            );
+        }
+
+        // Left: kind icon tile
+        let tile_y = (header_h - TILE) / 2.0;
+        self.tile(v.kind, x0, tile_y)?;
+
+        // Right: accordion toggle box with crisp chevron (`▾` expanded / `▸` collapsed)
+        let chev_y = (header_h - CHEVRON_SIZE) / 2.0;
+        let chevron_rect = rect(chevron_x, chev_y, CHEVRON_SIZE, CHEVRON_SIZE);
+        self.rect(
+            chevron_rect,
+            CHEVRON_RADIUS,
+            Some((Ink::Surface, 1.0)),
+            Some((Ink::Line, 1.0)),
+        );
+        let (ccx, ccy) = (chevron_x + CHEVRON_SIZE / 2.0, chev_y + CHEVRON_SIZE / 2.0);
+        if collapsed {
+            self.line(
+                (ccx - 2.0, ccy - 4.0),
+                (ccx + 2.5, ccy),
+                Ink::Secondary,
+                1.8,
+            );
+            self.line(
+                (ccx + 2.5, ccy),
+                (ccx - 2.0, ccy + 4.0),
+                Ink::Secondary,
+                1.8,
+            );
+        } else {
+            self.line(
+                (ccx - 4.0, ccy - 2.0),
+                (ccx, ccy + 2.5),
+                Ink::Secondary,
+                1.8,
+            );
+            self.line(
+                (ccx, ccy + 2.5),
+                (ccx + 4.0, ccy - 2.0),
+                Ink::Secondary,
+                1.8,
+            );
+        }
+
+        // Row 1: app badge + optional TEST badge + heading (+ time at right when expanded)
+        let row1_y = (header_h - text_block_h) / 2.0;
+        let mut cx = tx;
+        let app_w = self.badge(&v.title, cx, row1_y, Ink::Accent, Ink::OnAccent, None)?;
+        cx += app_w + BADGE_GAP;
+        if v.test_mode {
+            let test_w = self.badge(
+                "TEST",
+                cx,
+                row1_y,
+                Ink::TestPillBg,
+                Ink::TestPillFg,
+                Some(Ink::Accent),
+            )?;
+            cx += test_w + BADGE_GAP;
+        }
+        let heading_right = if !collapsed && !v.time.is_empty() {
+            let (time_layout, time_w, time_h) = self.f.one_line(&self.f.f11, &v.time, NO_WRAP)?;
+            self.labels.push(Label {
+                layout: time_layout,
+                x: hdr_right - time_w,
+                y: row1_y + (BADGE_H - time_h) / 2.0,
+                ink: Ink::Secondary,
+                tints: Vec::new(),
+                clip: None,
+            });
+            hdr_right - time_w - 8.0
+        } else {
+            hdr_right
+        };
+        let heading_w = (heading_right - cx).max(24.0);
+        let (hdr_layout, _, hdr_h) = self.f.one_line(&self.f.f12b, &v.header_title, heading_w)?;
+        self.labels.push(Label {
+            layout: hdr_layout,
+            x: cx,
+            y: row1_y + (BADGE_H - hdr_h) / 2.0,
+            ink: Ink::Text,
+            tints: Vec::new(),
+            clip: None,
+        });
+
+        // Row 2: subtitle (expanded) or 1-line reason summary (collapsed)
+        let row2_y = row1_y + BADGE_H + row_gap;
+        self.labels.push(Label {
+            layout: row2_layout,
+            x: tx,
+            y: row2_y,
+            ink: row2_ink,
+            tints: Vec::new(),
+            clip: None,
+        });
+
+        Ok((header_rect, chevron_rect, header_h))
+    }
 }
 
-/// Lays `v` out, `width` wide; a layout taller than `max_h` draws its reason smaller, then cuts the command.
-fn lay_out(fonts: &Fonts, v: &View, width: f32, max_h: f32) -> Result<Layout> {
+/// Lays `v` out, `width` wide; when `collapsed` is true, builds only the compact header card (plus a thin bottom bar
+/// while waiting); otherwise a layout taller than `max_h` draws its reason smaller, then cuts the command.
+fn lay_out(fonts: &Fonts, v: &View, width: f32, max_h: f32, collapsed: bool) -> Result<Layout> {
+    if collapsed {
+        return build_collapsed(fonts, v, width);
+    }
     let full = build(fonts, v, width, Fit::Full)?;
     let line = CODE_SIZE * 1.4;
     let longest = CODE_LINES * line;
@@ -648,7 +880,41 @@ fn lay_out(fonts: &Fonts, v: &View, width: f32, max_h: f32) -> Result<Layout> {
     build(fonts, v, width, Fit::CutCode(keep))
 }
 
-/// One layout of the view, top to bottom.
+/// Compact accordion card: header strip with 1-line reason summary, plus a 4 DIP bottom countdown bar when waiting.
+fn build_collapsed(fonts: &Fonts, v: &View, width: f32) -> Result<Layout> {
+    let mut b = Builder {
+        f: fonts,
+        parts: Vec::new(),
+        labels: Vec::new(),
+        width,
+    };
+    let (header_rect, chevron_rect, header_h) = b.header(v, true)?;
+    let client_w = PAD_LEFT + width + PAD_RIGHT;
+    let (countdown, height) = if v.buttons.is_some() && v.countdown.is_some() {
+        (
+            Some(CountdownAt {
+                bar: rect(0.0, header_h, client_w, BAR_H),
+                rounded: false,
+                text: None,
+            }),
+            header_h + BAR_H,
+        )
+    } else {
+        (None, header_h)
+    };
+    Ok(Layout {
+        parts: b.parts,
+        labels: b.labels,
+        buttons: Vec::new(),
+        countdown,
+        header_rect,
+        chevron_rect,
+        height,
+        code_h: 0.0,
+    })
+}
+
+/// One expanded layout of the view, top to bottom.
 fn build(fonts: &Fonts, v: &View, width: f32, fit: Fit) -> Result<Layout> {
     let mut b = Builder {
         f: fonts,
@@ -658,24 +924,8 @@ fn build(fonts: &Fonts, v: &View, width: f32, fit: Fit) -> Result<Layout> {
     };
     let x0 = PAD_LEFT;
     let right = b.right();
-    let mut y = PAD_TOP;
-
-    // the header: the tile, the title and the subtitle, the time at the right
-    b.tile(v.kind, x0, y)?;
-    let (time_i, time_w, time_h) =
-        b.label(&fonts.f12, &v.time, (0.0, y), NO_WRAP, Ink::Secondary)?;
-    b.labels[time_i].x = right - time_w;
-    let tx = x0 + TILE + TILE_GAP;
-    let tw = (right - time_w - 12.0 - tx).max(width / 3.0);
-    let (_, _, title_h) = b.label(&fonts.title, &v.title, (tx, y - 1.0), tw, Ink::Text)?;
-    let (_, _, sub_h) = b.label(
-        &fonts.f11,
-        &v.subtitle,
-        (tx, y - 1.0 + title_h),
-        tw,
-        Ink::Secondary,
-    )?;
-    y += TILE.max(title_h + sub_h - 1.0).max(time_h) + SECTION_GAP;
+    let (header_rect, chevron_rect, header_h) = b.header(v, false)?;
+    let mut y = header_h + SECTION_GAP;
 
     // the reason, the largest text (or the words in its place, in the caution color)
     let (_, _, h) = b.label(&fonts.f10, &v.reason_label, (x0, y), width, Ink::Secondary)?;
@@ -709,15 +959,12 @@ fn build(fonts: &Fonts, v: &View, width: f32, fit: Fit) -> Result<Layout> {
     }
     let inner_h = (by - band_top - BAND_PAD_Y).max(if pic { SKETCH.1 } else { 0.0 });
     let band_h = inner_h + 2.0 * BAND_PAD_Y;
-    // the band goes under its texts: put it first among the parts
-    b.parts.insert(
-        0,
-        Part::Box {
-            r: rect(x0, band_top, width, band_h),
-            radius: BAND_RADIUS,
-            fill: Some((Ink::BandBg, 1.0)),
-            stroke: Some((Ink::BandBorder, 1.0)),
-        },
+    // the band box goes behind its sketch
+    b.rect(
+        rect(x0, band_top, width, band_h),
+        BAND_RADIUS,
+        Some((Ink::BandBg, 1.0)),
+        Some((Ink::BandBorder, 1.0)),
     );
     if pic {
         b.sketch(
@@ -863,10 +1110,13 @@ fn build(fonts: &Fonts, v: &View, width: f32, fit: Fit) -> Result<Layout> {
         let cw = cont_r.left - 10.0 - x0;
         countdown = Some(CountdownAt {
             bar,
-            x: x0,
-            y: y + (BUTTON_H - 10.0 * 1.35) / 2.0,
-            w: cw,
-            template: template.clone(),
+            rounded: true,
+            text: Some(CountdownText {
+                x: x0,
+                y: y + (BUTTON_H - 10.0 * 1.35) / 2.0,
+                w: cw,
+                template: template.clone(),
+            }),
         });
         y += BUTTON_H;
     }
@@ -875,6 +1125,8 @@ fn build(fonts: &Fonts, v: &View, width: f32, fit: Fit) -> Result<Layout> {
         labels: b.labels,
         buttons,
         countdown,
+        header_rect,
+        chevron_rect,
         height: y + PAD_BOTTOM,
         code_h,
     })
@@ -889,14 +1141,19 @@ struct State {
     req: Request,
     lang: Lang,
     answered: bool,
+    /// Whether the window is currently folded into the compact header card.
+    collapsed: bool,
+    /// Whether the window is in test mode (`colors.test`, `[TEST]` badge, dashed border).
+    test_mode: bool,
+    colors: ColorSettings,
     layout: Layout,
     theme: Theme,
     dpi: u32,
     destroyed: bool,
     /// Draw emoji in color (turned off if drawing fails with it).
     color_fonts: bool,
-    /// The button the left button went down on.
-    pressed: Option<usize>,
+    /// The interactive region the left button went down on.
+    pressed: Option<Hit>,
     /// When the buttons appeared ([`BUTTON_ARMING`]).
     buttons_since: Instant,
     /// The button pressed and released, or the window closed while it waited (Stop).
@@ -910,11 +1167,28 @@ struct State {
 }
 
 impl State {
-    fn button_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.layout
+    fn palette(&self) -> Palette {
+        let mode = if self.test_mode {
+            ColorMode::Test
+        } else {
+            ColorMode::Normal
+        };
+        theme::resolve_palette(&self.colors, mode, self.theme)
+    }
+
+    fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some(i) = self
+            .layout
             .buttons
             .iter()
             .position(|b| b.rect.contains(x, y))
+        {
+            return Some(Hit::Button(i));
+        }
+        if self.layout.header_rect.contains(x, y) {
+            return Some(Hit::Header);
+        }
+        None
     }
 
     fn view(&self) -> View {
@@ -923,7 +1197,7 @@ impl State {
 
     fn relayout(&mut self) -> Result<()> {
         let v = self.view();
-        self.layout = lay_out(&self.fonts, &v, self.width, self.max_h)?;
+        self.layout = lay_out(&self.fonts, &v, self.width, self.max_h, self.collapsed)?;
         self.countdown_text = None;
         Ok(())
     }
@@ -944,7 +1218,7 @@ impl State {
     }
 
     fn countdown_line(&mut self, secs: Option<u64>) -> Result<()> {
-        let Some(c) = self.layout.countdown.as_ref() else {
+        let Some(ct) = self.layout.countdown.as_ref().and_then(|c| c.text.as_ref()) else {
             return Ok(());
         };
         let key = secs.unwrap_or(u64::MAX);
@@ -952,8 +1226,8 @@ impl State {
             return Ok(());
         }
         let n = secs.map_or_else(|| "…".to_owned(), |s| s.to_string());
-        let s = c.template.replace("{0}", &n);
-        let (layout, _, _) = self.fonts.text(&self.fonts.f10, &s, c.w)?;
+        let s = ct.template.replace("{0}", &n);
+        let (layout, _, _) = self.fonts.text(&self.fonts.f10, &s, ct.w)?;
         self.countdown_text = Some((key, layout));
         Ok(())
     }
@@ -992,12 +1266,12 @@ impl State {
         }
         let (share, secs) = self.left();
         self.countdown_line(secs)?;
-        let p = theme::palette(self.theme);
+        let p = self.palette();
         // Brushes and drawing effects first, so that nothing can return between BeginDraw and EndDraw.
         let mut brushes: Vec<ID2D1SolidColorBrush> = Vec::with_capacity(Ink::ALL.len());
         for ink in Ink::ALL {
             // SAFETY: the color lives across the call.
-            brushes.push(unsafe { t.CreateSolidColorBrush(&color(ink.rgb(p), 1.0), None)? });
+            brushes.push(unsafe { t.CreateSolidColorBrush(&color(ink.rgb(&p), 1.0), None)? });
         }
         let brush = |i: Ink| &brushes[Ink::ALL.iter().position(|x| *x == i).unwrap_or(0)];
         let mut faint = Vec::new();
@@ -1008,11 +1282,21 @@ impl State {
                     ..
                 } if *alpha < 1.0 => {
                     // SAFETY: the color lives across the call.
-                    Some(unsafe { t.CreateSolidColorBrush(&color(ink.rgb(p), *alpha), None)? })
+                    Some(unsafe { t.CreateSolidColorBrush(&color(ink.rgb(&p), *alpha), None)? })
                 }
                 _ => None,
             });
         }
+        let dash_style = if self.test_mode {
+            let props = D2D1_STROKE_STYLE_PROPERTIES {
+                dashStyle: D2D1_DASH_STYLE_DASH,
+                ..Default::default()
+            };
+            // SAFETY: properties live across the call on the factory we own.
+            unsafe { self.d2d.CreateStrokeStyle(&props, None).ok() }
+        } else {
+            None
+        };
         let all_labels = self
             .layout
             .labels
@@ -1104,22 +1388,31 @@ impl State {
                 text(l);
             }
             if let Some(c) = &self.layout.countdown {
-                t.FillRoundedRectangle(&rounded(c.bar, BAR_H / 2.0), brush(Ink::Line));
+                let rad = if c.rounded { BAR_H / 2.0 } else { 0.0 };
+                t.FillRoundedRectangle(&rounded(c.bar, rad), brush(Ink::Line));
                 if share > 0.0 {
                     let filled = Rect {
                         right: c.bar.left + (c.bar.right - c.bar.left) * share,
                         ..c.bar
                     };
-                    t.FillRoundedRectangle(&rounded(filled, BAR_H / 2.0), brush(Ink::Caution));
+                    t.FillRoundedRectangle(&rounded(filled, rad), brush(Ink::Caution));
                 }
-                if let Some((_, layout)) = &self.countdown_text {
+                if let (Some(ct), Some((_, layout))) = (&c.text, &self.countdown_text) {
                     t.DrawTextLayout(
-                        Vector2 { X: c.x, Y: c.y },
+                        Vector2 { X: ct.x, Y: ct.y },
                         layout,
                         brush(Ink::Secondary),
                         options,
                     );
                 }
+            }
+            if pressed == Some(Hit::Header) {
+                t.DrawRoundedRectangle(
+                    &rounded(inset(self.layout.chevron_rect, 0.5), CHEVRON_RADIUS),
+                    brush(Ink::Accent),
+                    1.5,
+                    None,
+                );
             }
             for (i, b) in self.layout.buttons.iter().enumerate() {
                 let rr = rounded(b.rect, BUTTON_RADIUS);
@@ -1128,7 +1421,7 @@ impl State {
                     Answer::Stop => (Ink::Surface, Some(Ink::Critical)),
                 };
                 t.FillRoundedRectangle(&rr, brush(fill));
-                if pressed == Some(i) {
+                if pressed == Some(Hit::Button(i)) {
                     t.DrawRoundedRectangle(
                         &rounded(inset(b.rect, 1.0), BUTTON_RADIUS - 1.0),
                         brush(if b.answer == Answer::Continue {
@@ -1148,6 +1441,11 @@ impl State {
                     );
                 }
                 text(&b.label);
+            }
+            if let Some(style) = &dash_style {
+                let client_w = PAD_LEFT + self.width + PAD_RIGHT;
+                let border_r = inset(rect(0.0, 0.0, client_w, self.layout.height), 1.0);
+                t.DrawRectangle(&d2d_rect(border_r), brush(Ink::Accent), 2.0, style);
             }
             t.EndDraw(None, None)
         };
@@ -1332,6 +1630,9 @@ impl Window {
             let screen = screen::of_foreground();
             let dpi = screen.dpi;
             let theme = wintheme::current();
+            let colors = theme::load_settings();
+            let test_mode = req.test_window;
+            let collapsed = test_mode;
             let mut frame = RECT::default();
             AdjustWindowRectExForDpi(&mut frame, STYLE, false, EX_STYLE, dpi)?;
             let k = 96.0 / dpi.max(1) as f32;
@@ -1340,10 +1641,16 @@ impl Window {
                 - 2.0 * SCREEN_MARGIN
                 - (frame.bottom - frame.top) as f32 * k;
             let v = view::window(req, lang, false);
-            let layout = lay_out(&fonts, &v, width, max_h)?;
+            let layout = lay_out(&fonts, &v, width, max_h, collapsed)?;
             let title = HSTRING::from(v.window_title.as_str());
             let (w, h) = outer_size(layout.height, dpi)?;
             let hinstance = GetModuleHandleW(None)?;
+            let mode = if test_mode {
+                ColorMode::Test
+            } else {
+                ColorMode::Normal
+            };
+            let caption_bg = theme::resolve_palette(&colors, mode, theme).header_bg;
             let state = Box::into_raw(Box::new(State {
                 d2d,
                 target: None,
@@ -1353,6 +1660,9 @@ impl Window {
                 req: req.clone(),
                 lang,
                 answered: false,
+                collapsed,
+                test_mode,
+                colors,
                 layout,
                 theme,
                 dpi,
@@ -1402,7 +1712,7 @@ impl Window {
                     return Err(e);
                 }
             };
-            wintheme::frame(hwnd, theme);
+            wintheme::frame(hwnd, theme, caption_bg);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 hwnd,
@@ -1518,12 +1828,12 @@ fn dip_point(lparam: LPARAM, dpi: u32) -> (f32, f32) {
     (f32::from(x) * k, f32::from(y) * k)
 }
 
-/// Whether the mouse pointer is on a button.
+/// Whether the mouse pointer is on an interactive region (header strip or button).
 ///
 /// # Safety
 ///
 /// `ptr` is the window's state.
-unsafe fn pointer_on_button(hwnd: HWND, ptr: *mut State) -> bool {
+unsafe fn pointer_on_interactive(hwnd: HWND, ptr: *mut State) -> bool {
     let mut pt = POINT::default();
     // SAFETY: valid window handle and out parameter.
     let found = unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() };
@@ -1533,7 +1843,41 @@ unsafe fn pointer_on_button(hwnd: HWND, ptr: *mut State) -> bool {
     // SAFETY: (caller) a valid state; the reference ends in this function.
     let st = unsafe { &*ptr };
     let k = 96.0 / st.dpi.max(1) as f32;
-    st.button_at(pt.x as f32 * k, pt.y as f32 * k).is_some()
+    st.hit_at(pt.x as f32 * k, pt.y as f32 * k).is_some()
+}
+
+/// Toggles accordion collapsed/expanded state and resizes the window height without changing its width or taking focus.
+///
+/// # Safety
+///
+/// `ptr` is the window's state on the window's thread.
+unsafe fn toggle_collapsed(hwnd: HWND, ptr: *mut State) {
+    // SAFETY: (caller) valid state; reference ends before Win32 calls that may re-enter wndproc.
+    let (client_h, dpi) = unsafe {
+        let st = &mut *ptr;
+        st.collapsed = !st.collapsed;
+        if !st.collapsed && st.req.wait && !st.answered {
+            st.buttons_since = Instant::now();
+        }
+        if st.relayout().is_err() {
+            return;
+        }
+        (st.layout.height, st.dpi)
+    };
+    // SAFETY: valid window handle on its own thread.
+    unsafe {
+        if let Ok((w, h)) = outer_size(client_h, dpi) {
+            let mut r = RECT::default();
+            let keep_right = GetWindowRect(hwnd, &mut r).is_ok();
+            let flags = if keep_right {
+                SWP_NOZORDER | SWP_NOACTIVATE
+            } else {
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            };
+            let _ = SetWindowPos(hwnd, None, r.right - w, r.top, w, h, flags);
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1584,18 +1928,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let st = &mut *ptr;
                     let changed = st.theme != now;
                     st.theme = now;
-                    changed
+                    changed.then(|| st.palette().header_bg)
                 };
-                if changed {
-                    wintheme::frame(hwnd, now);
+                if let Some(caption_bg) = changed {
+                    wintheme::frame(hwnd, now, caption_bg);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-            // the hand over the buttons; elsewhere the class's arrow
+            // the hand over the header strip and buttons; elsewhere the class's arrow
             WM_SETCURSOR
-                if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && pointer_on_button(hwnd, ptr) =>
+                if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && pointer_on_interactive(hwnd, ptr) =>
             {
                 match LoadCursorW(None, IDC_HAND) {
                     Ok(hand) => {
@@ -1606,16 +1950,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             }
             WM_LBUTTONDOWN => {
-                let on_button = {
+                let on_hit = {
                     let st = &mut *ptr;
                     let (x, y) = dip_point(lparam, st.dpi);
                     let early = st.buttons_since.elapsed() < BUTTON_ARMING;
-                    st.pressed = if early { None } else { st.button_at(x, y) };
+                    st.pressed = match st.hit_at(x, y) {
+                        Some(Hit::Button(_)) if early => None,
+                        other => other,
+                    };
                     st.pressed.is_some()
                 };
-                if on_button {
-                    // the release comes here even outside the window: only a press and a release on the same button
-                    // answers
+                if on_hit {
+                    // the release comes here even outside the window: only a press and a release on the same region
+                    // acts
                     SetCapture(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
@@ -1634,7 +1981,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let (x, y) = dip_point(lparam, st.dpi);
                     let pressed = st.pressed.take();
                     (
-                        st.button_at(x, y).filter(|b| pressed == Some(*b)),
+                        st.hit_at(x, y).filter(|h| pressed == Some(*h)),
                         pressed.is_some(),
                     )
                 };
@@ -1642,11 +1989,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = ReleaseCapture();
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-                if let Some(i) = chosen {
-                    let st = &mut *ptr;
-                    if st.answer.is_none() {
-                        st.answer = st.layout.buttons.get(i).map(|b| b.answer);
+                match chosen {
+                    Some(Hit::Header) => toggle_collapsed(hwnd, ptr),
+                    Some(Hit::Button(i)) => {
+                        let st = &mut *ptr;
+                        if st.answer.is_none() {
+                            st.answer = st.layout.buttons.get(i).map(|b| b.answer);
+                        }
                     }
+                    None => {}
                 }
                 LRESULT(0)
             }

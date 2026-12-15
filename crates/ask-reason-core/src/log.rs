@@ -334,6 +334,7 @@ mod tests {
             command: "gh auth login".into(),
             command_chars: 13,
             sound: None,
+            test_window: false,
         }
     }
 

@@ -6,6 +6,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::color::{self, ColorMode, ColorPreset, ColorRole, ColorTheme, Rgb};
 use crate::hook::{self, Event, HookAgent};
 use crate::lang::{self, Lang};
 use crate::log::{self, Answer, End, Ended, Start, Started};
@@ -135,6 +136,16 @@ pub trait Platform {
     ) -> Option<i32> {
         None
     }
+    /// On WSL: delegates `ask-reason color <args>` to `ask-reason.exe` on Windows so settings and preview use the
+    /// Windows side. Returns `None` when handled locally.
+    fn color_remote(
+        &self,
+        _args: &[String],
+        _out: &mut dyn Write,
+        _err: &mut dyn Write,
+    ) -> Option<i32> {
+        None
+    }
 }
 
 /// Runs the command line `args` (without the program's name). Returns the exit code.
@@ -171,6 +182,7 @@ pub fn main(
         Some("rules") => rules_cmd(rest, p, lang, out, err),
         Some("log") => logview::run(rest, state_dir(p).as_deref(), p.epoch(), lang, out, err),
         Some("sound") => sound_cmd(rest, p, lang, out, err),
+        Some("color") => color_cmd(rest, p, lang, out, err),
         Some(other) => {
             let _ = writeln!(err, "{PREFIX}unknown command: {other}");
             let _ = err.write_all(messages::usage(lang).as_bytes());
@@ -432,12 +444,15 @@ fn request_of(
     caller: Caller,
     place: Place,
     command: &str,
+    test_window: bool,
 ) -> Request {
     let shown = text::command_lines(command);
     let sound = a.sound.map(|s| s.as_str().to_owned()).or_else(|| {
         p.env(sound::ENV_SOUND)
             .filter(|v| !v.is_empty() && Setting::parse(v).is_ok())
     });
+    let test_window =
+        test_window || color::is_test_window_env(p.env(color::ENV_TEST_WINDOW).as_deref());
     Request {
         v: request::VERSION,
         id,
@@ -460,6 +475,7 @@ fn request_of(
         command: text::clip(&shown, text::COMMAND_MAX, "…"),
         command_chars: text::chars(&shown),
         sound,
+        test_window,
     }
 }
 
@@ -480,6 +496,7 @@ struct Opts {
     session: Option<String>,
     cwd: Option<String>,
     payload_env: bool,
+    test_window: bool,
     /// `run`: the command.
     rest: Vec<String>,
 }
@@ -520,7 +537,14 @@ fn parse_opts(args: &[String], run: bool) -> Result<Opts, String> {
         };
         let show_only = matches!(
             name,
-            "--command" | "--id" | "--agent" | "--pid" | "--session" | "--cwd" | "--payload-env"
+            "--command"
+                | "--id"
+                | "--agent"
+                | "--pid"
+                | "--session"
+                | "--cwd"
+                | "--payload-env"
+                | "--test-window"
         );
         if run && show_only {
             return Err(format!("{name} is an option of show"));
@@ -574,6 +598,7 @@ fn parse_opts(args: &[String], run: bool) -> Result<Opts, String> {
             "--session" => o.session = Some(value()?).filter(|s| !s.is_empty()),
             "--cwd" => o.cwd = Some(value()?),
             "--payload-env" if inline.is_none() => o.payload_env = true,
+            "--test-window" if inline.is_none() => o.test_window = true,
             _ => return Err(format!("unknown option: {a}")),
         }
         k += 1;
@@ -663,10 +688,13 @@ fn show(
     };
     if o.payload_env {
         // from WSL: the request as the Linux side built it, which also keeps the log
-        let Some(req) = p.env(ENV_PAYLOAD).and_then(|t| Request::from_json(&t)) else {
+        let Some(mut req) = p.env(ENV_PAYLOAD).and_then(|t| Request::from_json(&t)) else {
             let _ = writeln!(err, "{PREFIX}{ENV_PAYLOAD} holds no request");
             return EXIT_USAGE;
         };
+        if o.test_window || color::is_test_window_env(p.env(color::ENV_TEST_WINDOW).as_deref()) {
+            req.test_window = true;
+        }
         return show_request(&req, None, p, out, err, false);
     }
     let rules = load_rules(p);
@@ -698,6 +726,7 @@ fn show(
         caller_of(p, o.agent, o.pid, o.session.clone()),
         place_of(p, o.cwd.as_deref()),
         &command,
+        o.test_window,
     );
     // by default the nearest caller that is not a shell: a shell may be gone right after `show` returns (Git Bash runs a
     // Windows program from a stub process that ends with it)
@@ -836,6 +865,7 @@ fn run(
         caller_of(p, None, None, None),
         place_of(p, None),
         &command,
+        false,
     );
     let to_close = if req.wait {
         let asked = p.ask(&req, this.as_ref());
@@ -990,6 +1020,7 @@ fn hook_request(
         caller,
         place_of(p, call.cwd.as_deref()),
         command,
+        false,
     )
 }
 
@@ -1508,6 +1539,550 @@ fn sound_test(
         }
     }
     0
+}
+
+fn color_usage_error(lang: Lang, err: &mut dyn Write, msg: &str) -> i32 {
+    let _ = writeln!(err, "{PREFIX}{msg}");
+    let _ = err.write_all(messages::color_usage(lang).as_bytes());
+    EXIT_USAGE
+}
+
+enum ColorAction {
+    Get {
+        mode: Option<ColorMode>,
+        theme: Option<ColorTheme>,
+    },
+    SetPreset {
+        mode: ColorMode,
+        preset: ColorPreset,
+    },
+    SetRole {
+        mode: ColorMode,
+        theme: ColorTheme,
+        role: ColorRole,
+        color: Option<Rgb>,
+    },
+    Reset {
+        mode: Option<ColorMode>,
+    },
+    Preview {
+        test_mode: bool,
+    },
+}
+
+fn parse_color_get(args: &[String]) -> Result<ColorAction, String> {
+    let mut mode: Option<ColorMode> = None;
+    let mut theme: Option<ColorTheme> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (a.as_str(), None),
+        };
+        let mut value = || -> Result<&str, String> {
+            if let Some(v) = inline {
+                return Ok(v);
+            }
+            i += 1;
+            args.get(i)
+                .map(String::as_str)
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match name {
+            "--mode" => {
+                let v = value()?;
+                mode = Some(
+                    ColorMode::named(v)
+                        .ok_or_else(|| format!("--mode must be normal or test, not {v}"))?,
+                );
+            }
+            "--theme" => {
+                let v = value()?;
+                theme = Some(
+                    ColorTheme::named(v)
+                        .ok_or_else(|| format!("--theme must be dark or light, not {v}"))?,
+                );
+            }
+            _ => return Err(format!("unknown option for color get: {a}")),
+        }
+        i += 1;
+    }
+    Ok(ColorAction::Get { mode, theme })
+}
+
+fn parse_color_action(args: &[String]) -> Result<ColorAction, String> {
+    match args.first().map(String::as_str) {
+        None => Ok(ColorAction::Get {
+            mode: None,
+            theme: None,
+        }),
+        Some(first) if first.starts_with("--") => parse_color_get(args),
+        Some("get") => parse_color_get(&args[1..]),
+        Some("set") => {
+            let Some(mode_raw) = args.get(1).map(String::as_str) else {
+                return Err(
+                    "color set needs <normal|test> preset <preset> or <normal|test> <dark|light> <role> <#RRGGBB|default>"
+                        .to_owned(),
+                );
+            };
+            let mode = ColorMode::named(mode_raw)
+                .ok_or_else(|| format!("mode must be normal or test, not {mode_raw}"))?;
+            match args.get(2).map(String::as_str) {
+                Some("preset") => {
+                    if args.len() != 4 {
+                        return Err(
+                            "color set <normal|test> preset takes a single preset name".to_owned()
+                        );
+                    }
+                    let preset_raw = &args[3];
+                    let preset = ColorPreset::named(preset_raw).ok_or_else(|| {
+                        format!(
+                            "preset must be default, amber, blue, teal, purple, slate or test, not {preset_raw}"
+                        )
+                    })?;
+                    Ok(ColorAction::SetPreset { mode, preset })
+                }
+                Some(theme_raw) => {
+                    let theme = ColorTheme::named(theme_raw).ok_or_else(|| {
+                        format!("expected preset, dark or light, not {theme_raw}")
+                    })?;
+                    if args.len() != 5 {
+                        return Err(
+                            "color set <normal|test> <dark|light> takes <role> <#RRGGBB|default>"
+                                .to_owned(),
+                        );
+                    }
+                    let role_raw = &args[3];
+                    let role = ColorRole::named(role_raw).ok_or_else(|| {
+                        format!("unknown color role: {role_raw} (see ask-reason color list)")
+                    })?;
+                    let val_raw = &args[4];
+                    let color = if val_raw == "default" {
+                        None
+                    } else {
+                        Some(Rgb::parse_hex(val_raw)?)
+                    };
+                    Ok(ColorAction::SetRole {
+                        mode,
+                        theme,
+                        role,
+                        color,
+                    })
+                }
+                None => Err(
+                    "color set needs preset <preset> or <dark|light> <role> <#RRGGBB|default>"
+                        .to_owned(),
+                ),
+            }
+        }
+        Some("reset") => match args.len() {
+            1 => Ok(ColorAction::Reset { mode: None }),
+            2 => {
+                let mode = ColorMode::named(&args[1]).ok_or_else(|| {
+                    format!("color reset mode must be normal or test, not {}", args[1])
+                })?;
+                Ok(ColorAction::Reset { mode: Some(mode) })
+            }
+            _ => Err("color reset takes at most one mode (normal or test)".to_owned()),
+        },
+        Some("preview") => match args.len() {
+            1 => Ok(ColorAction::Preview { test_mode: false }),
+            2 if args[1] == "--test" => Ok(ColorAction::Preview { test_mode: true }),
+            _ => Err("color preview takes at most --test".to_owned()),
+        },
+        Some(other) => Err(format!("unknown color command: {other}")),
+    }
+}
+
+fn color_cmd(
+    args: &[String],
+    p: &dyn Platform,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("-h" | "--help" | "help") if args.len() == 1 => {
+            let _ = out.write_all(messages::color_usage(lang).as_bytes());
+            return 0;
+        }
+        Some("list") => {
+            if args.len() != 1 {
+                return color_usage_error(lang, err, "color list takes no arguments");
+            }
+            color_list(lang, out);
+            return 0;
+        }
+        _ => {}
+    }
+
+    let action = match parse_color_action(args) {
+        Ok(a) => a,
+        Err(e) => return color_usage_error(lang, err, &e),
+    };
+
+    if let Some(code) = p.color_remote(args, out, err) {
+        return code;
+    }
+
+    if p.os() != Os::Windows {
+        let _ = writeln!(err, "{PREFIX}{}", messages::color_unsupported(lang));
+        return 1;
+    }
+
+    let Some(path) = sound::settings_path(true, &|k| p.env(k)) else {
+        let _ = writeln!(err, "{PREFIX}LOCALAPPDATA is not set");
+        return 1;
+    };
+
+    match action {
+        ColorAction::Get { mode, theme } => color_get(&path, mode, theme, lang, out, err),
+        ColorAction::SetPreset { mode, preset } => {
+            color_set_preset(&path, mode, preset, lang, out, err)
+        }
+        ColorAction::SetRole {
+            mode,
+            theme,
+            role,
+            color,
+        } => color_set_role(&path, (mode, theme, role), color, lang, out, err),
+        ColorAction::Reset { mode } => color_reset(&path, mode, lang, out, err),
+        ColorAction::Preview { test_mode } => color_preview(p, test_mode, lang, out, err),
+    }
+}
+
+fn color_list(lang: Lang, out: &mut dyn Write) {
+    let (presets_hdr, roles_hdr) = match lang {
+        Lang::En => ("Presets:", "Roles (11):"),
+        Lang::Ja => ("プリセット:", "ロール (11 種):"),
+    };
+    let _ = writeln!(out, "{presets_hdr}");
+    for preset in ColorPreset::ALL {
+        let _ = writeln!(out, "  {:<8}  {}", preset.name(), preset.description(lang));
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "{roles_hdr}");
+    for role in ColorRole::ALL {
+        let _ = writeln!(out, "  {:<10}  {}", role.name(), role.description(lang));
+    }
+}
+
+fn color_get(
+    path: &Path,
+    mode_filter: Option<ColorMode>,
+    theme_filter: Option<ColorTheme>,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let loaded = color::load_colors(path);
+    let file_state = if !loaded.found && loaded.error.is_none() {
+        match lang {
+            Lang::En => " (not found)",
+            Lang::Ja => " (ありません)",
+        }
+    } else {
+        ""
+    };
+    let file_label = match lang {
+        Lang::En => "Settings file: ",
+        Lang::Ja => "設定ファイル: ",
+    };
+    let _ = writeln!(out, "{file_label}{}{file_state}", path.display());
+
+    let modes: &[ColorMode] = match mode_filter {
+        Some(ColorMode::Normal) => &[ColorMode::Normal],
+        Some(ColorMode::Test) => &[ColorMode::Test],
+        None => &ColorMode::ALL,
+    };
+    let themes: &[ColorTheme] = match theme_filter {
+        Some(ColorTheme::Dark) => &[ColorTheme::Dark],
+        Some(ColorTheme::Light) => &[ColorTheme::Light],
+        None => &ColorTheme::ALL,
+    };
+    let custom_mark = match lang {
+        Lang::En => "  (custom)",
+        Lang::Ja => "  (設定)",
+    };
+
+    for &mode in modes {
+        let cfg = loaded.colors.mode(mode);
+        let resolved = cfg.preset.resolve(mode);
+        let preset_text = if cfg.preset == ColorPreset::Default {
+            format!("default ({})", resolved.name())
+        } else {
+            cfg.preset.name().to_owned()
+        };
+        let _ = writeln!(out, "\n[{}] preset: {preset_text}", mode.name());
+        for &theme in themes {
+            let eff = loaded.colors.resolve_roles(mode, theme);
+            let ov = cfg.overrides(theme);
+            let _ = writeln!(out, "  {}:", theme.name());
+            for role in ColorRole::ALL {
+                let mark = if ov.get(role).is_some() {
+                    custom_mark
+                } else {
+                    ""
+                };
+                let _ = writeln!(
+                    out,
+                    "    {:<10}  {}{mark}",
+                    role.name(),
+                    eff.get(role).to_hex()
+                );
+            }
+        }
+    }
+
+    if let Some(e) = loaded.error {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return EXIT_USAGE;
+    }
+    0
+}
+
+fn color_set_preset(
+    path: &Path,
+    mode: ColorMode,
+    preset: ColorPreset,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let loaded = color::load_colors(path);
+    if let Some(e) = loaded.error {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    let mut cfg = loaded.colors;
+    cfg.mode_mut(mode).preset = preset;
+    if let Err(e) = color::save_colors(path, &cfg) {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    let resolved = preset.resolve(mode);
+    match lang {
+        Lang::En => {
+            if preset == ColorPreset::Default {
+                let _ = writeln!(
+                    out,
+                    "Color ({}) preset: default ({})",
+                    mode.name(),
+                    resolved.name()
+                );
+            } else {
+                let _ = writeln!(out, "Color ({}) preset: {}", mode.name(), preset.name());
+            }
+        }
+        Lang::Ja => {
+            if preset == ColorPreset::Default {
+                let _ = writeln!(
+                    out,
+                    "カラー ({}) プリセット: default ({})",
+                    mode.name(),
+                    resolved.name()
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "カラー ({}) プリセット: {}",
+                    mode.name(),
+                    preset.name()
+                );
+            }
+        }
+    }
+    0
+}
+
+fn color_set_role(
+    path: &Path,
+    (mode, theme, role): (ColorMode, ColorTheme, ColorRole),
+    val: Option<Rgb>,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let loaded = color::load_colors(path);
+    if let Some(e) = loaded.error {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    let mut cfg = loaded.colors;
+    cfg.mode_mut(mode).overrides_mut(theme).set(role, val);
+    if let Err(e) = color::save_colors(path, &cfg) {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    let eff = cfg.resolve_roles(mode, theme).get(role).to_hex();
+    match (val, lang) {
+        (Some(c), Lang::En) => {
+            let _ = writeln!(
+                out,
+                "Color ({} {}): {} = {}",
+                mode.name(),
+                theme.name(),
+                role.name(),
+                c.to_hex()
+            );
+        }
+        (Some(c), Lang::Ja) => {
+            let _ = writeln!(
+                out,
+                "カラー ({} {}): {} = {}",
+                mode.name(),
+                theme.name(),
+                role.name(),
+                c.to_hex()
+            );
+        }
+        (None, Lang::En) => {
+            let _ = writeln!(
+                out,
+                "Color ({} {}): {} = default ({eff})",
+                mode.name(),
+                theme.name(),
+                role.name()
+            );
+        }
+        (None, Lang::Ja) => {
+            let _ = writeln!(
+                out,
+                "カラー ({} {}): {} = default ({eff})",
+                mode.name(),
+                theme.name(),
+                role.name()
+            );
+        }
+    }
+    0
+}
+
+fn color_reset(
+    path: &Path,
+    mode: Option<ColorMode>,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let loaded = color::load_colors(path);
+    if let Some(e) = loaded.error {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    let mut cfg = loaded.colors;
+    match mode {
+        Some(m) => *cfg.mode_mut(m) = color::ModeColorConfig::default(),
+        None => cfg = color::ColorSettings::default(),
+    }
+    if let Err(e) = color::save_colors(path, &cfg) {
+        let _ = writeln!(err, "{PREFIX}{e}");
+        return 1;
+    }
+    match (mode, lang) {
+        (Some(m), Lang::En) => {
+            let _ = writeln!(out, "Color ({}): reset to default", m.name());
+        }
+        (Some(m), Lang::Ja) => {
+            let _ = writeln!(out, "カラー ({}): 既定に戻しました", m.name());
+        }
+        (None, Lang::En) => {
+            let _ = writeln!(out, "Color: reset normal and test to default");
+        }
+        (None, Lang::Ja) => {
+            let _ = writeln!(out, "カラー: 通常時・テスト時とも既定に戻しました");
+        }
+    }
+    0
+}
+
+fn color_preview(
+    p: &dyn Platform,
+    test_mode: bool,
+    lang: Lang,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let epoch = p.epoch();
+    let id = log::new_id(&time::at(epoch));
+    let (reason, ask, where_) = if test_mode {
+        (
+            match lang {
+                Lang::En => {
+                    "Preview of ask-reason test-mode window colors (click header to expand)"
+                }
+                Lang::Ja => {
+                    "ask-reason テストモードのカラープレビュー (ヘッダーをクリックして展開)"
+                }
+            },
+            Both {
+                en: "Administrator rights (UAC) — color preview".to_owned(),
+                ja: "管理者の権限 (UAC) — カラープレビュー".to_owned(),
+            },
+            Both {
+                en: "In the middle of the screen (click the header bar to collapse or expand)."
+                    .to_owned(),
+                ja: "画面の中央 (ヘッダー帯をクリックすると折りたたみ / 展開できます)。".to_owned(),
+            },
+        )
+    } else {
+        (
+            match lang {
+                Lang::En => "Preview of ask-reason window colors (click header to collapse)",
+                Lang::Ja => {
+                    "ask-reason ウィンドウのカラープレビュー (ヘッダーをクリックして折りたたみ)"
+                }
+            },
+            Both {
+                en: "Administrator rights (UAC) — color preview".to_owned(),
+                ja: "管理者の権限 (UAC) — カラープレビュー".to_owned(),
+            },
+            Both {
+                en: "In the middle of the screen (click the header bar to collapse or expand)."
+                    .to_owned(),
+                ja: "画面の中央 (ヘッダー帯をクリックすると折りたたみ / 展開できます)。".to_owned(),
+            },
+        )
+    };
+    let req = Request {
+        v: request::VERSION,
+        id: id.clone(),
+        trigger: Trigger::Show,
+        lang: lang.code().to_owned(),
+        time: time::at(epoch).hms,
+        epoch,
+        kind: Kind::Uac,
+        display: Display::Window,
+        wait: false,
+        timeout: request::WAIT_SECONDS,
+        expire: 15,
+        rule: Some("preview".to_owned()),
+        ask,
+        where_,
+        reason: Some(reason.to_owned()),
+        reason_source: Some(ReasonSource::Option),
+        caller: caller_of(p, Some(Agent::Person), None, None),
+        place: place_of(p, None),
+        command: "gsudo Restart-Service -Name Spooler".to_owned(),
+        command_chars: 35,
+        sound: Some("off".to_owned()),
+        test_window: test_mode,
+    };
+    match p.show(&req, None) {
+        Shown::Window | Shown::Toast => {
+            let _ = writeln!(out, "{id}");
+            0
+        }
+        Shown::No(nw) => {
+            let _ = writeln!(err, "{PREFIX}{}", nw.why(lang));
+            match nw {
+                NoWindow::ExeMissing => EXIT_NOT_FOUND,
+                NoWindow::Unsupported => 1,
+                NoWindow::Failed(_) => 1,
+            }
+        }
+    }
 }
 
 /// A path for tests and tools: where the hook keeps the note of an open window.
