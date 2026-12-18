@@ -35,11 +35,9 @@ jobs:
       # section. The notes it prints are those that a tag of this version would get.
       - name: Release notes
         run: |
-          nix develop path:./nix --command shellcheck -x .github/scripts/release-notes.sh .github/scripts/pr-screenshots.sh
-          nix develop path:./nix --command shfmt -d .github/scripts/release-notes.sh .github/scripts/pr-screenshots.sh
+          nix develop path:./nix --command shellcheck -x .github/scripts/release-notes.sh
+          nix develop path:./nix --command shfmt -d .github/scripts/release-notes.sh
           bash .github/scripts/release-notes.sh
-      - name: The screenshot comment's markup
-        run: RENDER_TEST=1 bash .github/scripts/pr-screenshots.sh
 
   nix:
     name: Nix package and lock age

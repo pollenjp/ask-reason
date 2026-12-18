@@ -25,7 +25,7 @@ runs as hooks of Claude Code, Codex CLI and Antigravity CLI, and around any comm
 | `crates/ask-reason-win` | `ask-reason.exe`, **a Cargo workspace of its own** (the `windows` crate stays out of the main `Cargo.lock`): its `Platform`, the window and the toast (Direct2D, DirectWrite), the 8 embedded WAV presets and Win32 `PlaySoundW` playback, the process of a window (`ask-reason.exe __window`) and its named events |
 | `skill/SKILL.md` | the guide for agents, printed by `ask-reason --skill` |
 | `installer/windows` | `ask-reason.wxs`, the per-user Windows installer `ask-reason-windows.msi` (WiX Toolset v3): the files of `ask-reason-windows.zip`, and the folder in the user's `PATH` |
-| `.github/workflows` | `ci.yml` (Linux, Nix, the core on Windows), `windows-exe.yml` (the exe, its windows on a real desktop, screenshots on the pull request, the MSI installed, upgraded and uninstalled), `release.yml` (a draft release from a `v*` tag) |
+| `.github/workflows` | `ci.yml` (Linux, Nix, the core on Windows), `windows-exe.yml` (the exe, its windows on a real desktop, screenshots as the run's artifact, the MSI installed, upgraded and uninstalled), `release.yml` (a draft release from a `v*` tag) |
 | `nix/` | the development shell (a flake of its own, read with `path:`); the root `flake.nix` packages the Linux executable |
 
 ## Commands
