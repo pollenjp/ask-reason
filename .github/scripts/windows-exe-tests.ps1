@@ -1,7 +1,7 @@
 ﻿#Requires -Version 7
 # The windows and toasts of ask-reason.exe on a real Windows desktop (the Windows CI job): shows them through the
 # command line and the hook, clicks their buttons as a person would, checks the answers, the exit codes, the log and
-# that the hook does not hold its agent's pipe, and takes the screenshots that the job posts on the pull request.
+# that the hook does not hold its agent's pipe, and takes the screenshots that the job uploads as an artifact.
 #
 #   pwsh -File .github/scripts/windows-exe-tests.ps1 -Exe crates\ask-reason-win\target\release\ask-reason.exe -Out shots
 param(
