@@ -3,6 +3,17 @@
 All notable changes to ask-reason are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.4.0 — 2026-12-20
+
+- **Expanded shell command resolution.** The hook now resolves script and runner invocations through
+  `powershell`/`pwsh -File <script>` (including `-File:<script>`), `pwsh <script>`, `bash <script>`, `mise exec`, and
+  `npx`, matching against the script or command name and its arguments.
+- **Scoped npm package names in `match.program`.** Rules can now specify scoped npm package names such as
+  `@playwright/cli` in `match.program` (for example, to match `npx @playwright/cli`).
+- **Example rule files.** Added ready-to-copy rule examples under `examples/rules/`:
+  `examples/rules/playwright-cli.json` (warns and waits for Continue before `playwright-cli attach --extension`) and
+  `examples/rules/disable-defaults.json` (turns off selected default rules with `"disable"`).
+
 ## 0.3.0 — 2026-12-16
 
 - **Custom notification sounds.** `ask-reason.exe` embeds eight PCM WAV presets (`crystal-ask` by default,
