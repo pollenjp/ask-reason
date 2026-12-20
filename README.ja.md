@@ -36,7 +36,7 @@ ask-reason は、エージェントの理由と呼び出しの事実を先に見
   `name=value` の値) は伏せます。
 - **赤い行**: 「このウィンドウが出ていない確認の画面は拒否してください」
 
-待つ規則 (既定では管理者の権限と Playwright Extension のタブ操作の許可) のウィンドウは、**続ける**・**やめる**と、答えを待つ残り秒 (既定 60 秒。答えが無ければ
+待つ規則 (既定では管理者の権限) のウィンドウは、**続ける**・**やめる**と、答えを待つ残り秒 (既定 60 秒。答えが無ければ
 コマンドは動きません) を出します。コマンドは「続ける」の後にだけ動きます。答えはクリックだけです。ウィンドウは
 フォーカスを取らず、既定のボタンも持たず、出てから 400 ms のクリックを受けません。ほかで打ったキーや、ほかへの
 つもりのクリックでは答えになりません。
@@ -315,7 +315,6 @@ Antigravity の呼び出しの要約が理由になります。規則は既定�
 | `gcloud-auth-login` | `gcloud auth login` | ブラウザでの Google Cloud へのサインイン | いいえ |
 | `gcloud-adc-login` | `gcloud auth application-default login` | Google Cloud のプログラム用の認証情報 | いいえ |
 | `aws-sso-login` | `aws sso login` | AWS IAM Identity Center へのサインイン | いいえ |
-| `playwright-cli-attach` | `playwright-cli` (`.cmd`・`.sh`・`.ps1`・`@playwright/cli`) の `attach` と `--extension` | ブラウザのタブ操作の許可 (Playwright Extension) | はい |
 
 自分の規則は JSON のファイルに書きます: Windows は `%LOCALAPPDATA%\ask-reason\rules.json`、Linux と WSL は
 `${XDG_CONFIG_HOME:-~/.config}/ask-reason/rules.json`、または `ASK_REASON_RULES` のパス。ask-reason は呼び出しのたびに
@@ -362,6 +361,14 @@ Antigravity の呼び出しの要約が理由になります。規則は既定�
 
 誤りのあるファイル: 誤りのある規則は使いません (JSON でなければ全部)。hook は stderr に注意を出し、`ask-reason rules` は
 誤りを出して終了コード 2 で終わります。
+
+そのまま `rules.json` としてコピーして使える見本を [`examples/rules/`](examples/rules/) に置いています:
+
+- [`examples/rules/playwright-cli.json`](examples/rules/playwright-cli.json): `playwright-cli attach --extension` が
+  Playwright Extension のタブ接続許可を求める前にウィンドウを出して「続ける」を待つ規則 (`playwright-cli`・
+  `.cmd` / `.sh` / `.ps1` のラッパースクリプト・`npx @playwright/cli` に対応。独自ラッパーを使う場合は `program` の
+  一覧を合わせて書き換えて使います)。
+- [`examples/rules/disable-defaults.json`](examples/rules/disable-defaults.json): 選んだ既定の規則を `"disable"` で外す例。
 
 ## 設定画面と Windows 通知
 

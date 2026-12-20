@@ -1562,7 +1562,7 @@ fn settings_commands_on_windows_and_linux() {
 
 #[test]
 fn playwright_cli_attach_waits_for_approval_and_requires_reason() {
-    // PowerShell wrapper invocation via Claude Code PowerShell tool: waits for Continue/Stop
+    let example_rules = include_str!("../../../../examples/rules/playwright-cli.json");
     let ps_cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\path\\playwright-cli.ps1' attach --extension=chrome";
     let ps_input = json!({
         "session_id": "s",
@@ -1574,7 +1574,15 @@ fn playwright_cli_attach_waits_for_approval_and_requires_reason() {
     })
     .to_string();
 
+    // Without rules.json (default rules only), playwright-cli attach passes through
+    let p_default = Fake::new(Os::Windows);
+    let (code, out, err) = cli(&p_default, &["hook", "claude"], &ps_input);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    assert!(p_default.calls().is_empty(), "{:?}", p_default.calls());
+
+    // With examples/rules/playwright-cli.json loaded, PowerShell wrapper invocation waits for Continue/Stop
     let mut p_ok = Fake::new(Os::Windows);
+    p_ok.rules_file(example_rules);
     p_ok.asked = Asked::Continue;
     let (code, out, err) = cli(&p_ok, &["hook", "claude"], &ps_input);
     assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
@@ -1589,6 +1597,7 @@ fn playwright_cli_attach_waits_for_approval_and_requires_reason() {
     );
 
     let mut p_stop = Fake::new(Os::Windows);
+    p_stop.rules_file(example_rules);
     p_stop.asked = Asked::Stop;
     let (code, out, _) = cli(&p_stop, &["hook", "claude"], &ps_input);
     assert_eq!(code, 0);
@@ -1597,6 +1606,7 @@ fn playwright_cli_attach_waits_for_approval_and_requires_reason() {
 
     // Without a reason, the hook denies before opening any window
     let p_no_reason = Fake::new(Os::Linux);
+    p_no_reason.rules_file(example_rules);
     let (code, out, _) = cli(
         &p_no_reason,
         &["hook", "codex"],
@@ -1618,6 +1628,7 @@ fn playwright_cli_attach_waits_for_approval_and_requires_reason() {
 
     // Reason given via ASK_REASON before npx is picked up for the resolved scoped package
     let p_npx = Fake::new(Os::Linux);
+    p_npx.rules_file(example_rules);
     let (code, out, _) = cli(
         &p_npx,
         &["hook", "codex"],
@@ -1634,6 +1645,7 @@ fn playwright_cli_attach_waits_for_approval_and_requires_reason() {
 
     // Non-extension playwright-cli commands pass through without opening a window
     let p_pass = Fake::new(Os::Linux);
+    p_pass.rules_file(example_rules);
     for cmd in [
         "playwright-cli open https://example.com",
         "playwright-cli attach --cdp http://localhost:9222",

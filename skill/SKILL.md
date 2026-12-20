@@ -2,12 +2,11 @@
 name: ask-reason
 description: >-
   Use when a command you run will ask the person for something (administrator rights through UAC, gsudo or Windows
-  sudo, browser tab access through Playwright Extension such as playwright-cli attach --extension, a sign-in in the web
-  browser such as gh auth login, az login, gcloud auth login or aws sso login, or anything a rule of ask-reason names)
-  on a machine where ask-reason's hook stands in front of your shell tool, or when that hook denied a command for a
-  missing reason, or because the person chose Stop or did not answer. Covers how to give the reason (ASK_REASON before
-  the command, or ask-reason run --reason), what to do when a command is denied, and why you must not run a stopped
-  command again.
+  sudo, a sign-in in the web browser such as gh auth login, az login, gcloud auth login or aws sso login, or anything a
+  rule of ask-reason names) on a machine where ask-reason's hook stands in front of your shell tool, or when that hook
+  denied a command for a missing reason, or because the person chose Stop or did not answer. Covers how to give the
+  reason (ASK_REASON before the command, or ask-reason run --reason), what to do when a command is denied, and why
+  you must not run a stopped command again.
 ---
 
 # ask-reason

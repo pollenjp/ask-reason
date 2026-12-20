@@ -192,8 +192,7 @@ fn rule(name: &str, matches: Vec<Match>, ask: Both, kind: Kind, wait: bool) -> R
     }
 }
 
-/// The default rules: administrator rights on Windows, Playwright Extension tab access (they wait for Continue), and
-/// sign-ins in the browser.
+/// The default rules: administrator rights on Windows (they wait for Continue) and sign-ins in the browser.
 pub fn defaults() -> Vec<Rule> {
     let uac = ask_of(Kind::Uac);
     let on = |mut x: Match, os: Os| {
@@ -217,31 +216,6 @@ pub fn defaults() -> Vec<Rule> {
     let mut start = m(&["start-process", "start", "saps"], &[]);
     start.contains = vec!["runas".to_owned()];
     start.shell = Some(Shell::Powershell);
-    let mut playwright_attach = m(
-        &[
-            "playwright-cli",
-            "playwright-cli.cmd",
-            "playwright-cli.sh",
-            "playwright-cli.ps1",
-            "@playwright/cli",
-        ],
-        &["attach"],
-    );
-    playwright_attach.contains = vec!["--extension".to_owned()];
-    let mut playwright = rule(
-        "playwright-cli-attach",
-        vec![playwright_attach],
-        both(
-            "Browser tab access (Playwright Extension): Playwright opens a tab in your browser and asks you to choose and allow which tab or tab group it may control.",
-            "ブラウザのタブ操作の許可 (Playwright Extension) を求めます。ブラウザに接続許可のタブが開き、操作を許すタブやタブグループを選ぶよう求めます。",
-        ),
-        Kind::Approval,
-        true,
-    );
-    playwright.where_ = Some(both(
-        "In your web browser (Playwright Extension connection tab).",
-        "ブラウザ (Playwright Extension の接続許可タブ)。",
-    ));
     vec![
         rule(
             "gsudo",
@@ -322,7 +296,6 @@ pub fn defaults() -> Vec<Rule> {
             Kind::Login,
             false,
         ),
-        playwright,
     ]
 }
 
@@ -1158,15 +1131,36 @@ mod tests {
     }
 
     #[test]
-    fn playwright_cli_attach_rule_matches_and_ignores_other_commands() {
-        let rules = defaults();
-        let rule = named(&rules, "playwright-cli-attach").unwrap();
+    fn playwright_cli_example_rule_matches_and_ignores_other_commands() {
+        assert!(
+            named(&defaults(), "playwright-cli-attach").is_none(),
+            "playwright-cli-attach is an example rule, not a default rule"
+        );
+
+        let text = include_str!("../../../examples/rules/playwright-cli.json");
+        let parsed = parse_file(text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+        let p = temp_file("example-playwright", text);
+        let loaded = load(Some(&p));
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+        assert!(loaded.found);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+
+        let rule = named(&loaded.rules, "playwright-cli-attach").unwrap();
+        assert_eq!(rule.source, Source::File);
         assert_eq!(rule.kind, Kind::Approval);
         assert!(rule.wait);
         assert!(rule.require_reason);
         assert_eq!(rule.display, Display::Window);
         assert!(rule.where_text().en.contains("Playwright Extension"));
         assert!(rule.where_text().ja.contains("Playwright Extension"));
+
+        let hit_in = |src: &str, d: Dialect, os: Os| -> Option<String> {
+            let invs = invocations(d, src).unwrap();
+            let hits = find(&loaded.rules, &invs, os);
+            primary(&hits).map(|h| h.rule.name.clone())
+        };
 
         for (src, d, os) in [
             (
@@ -1256,7 +1250,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                hit(src, d, os).as_deref(),
+                hit_in(src, d, os).as_deref(),
                 Some("playwright-cli-attach"),
                 "{src}"
             );
@@ -1291,7 +1285,7 @@ mod tests {
                 Os::Linux,
             ),
         ] {
-            assert_eq!(hit(src, d, os), None, "{src}");
+            assert_eq!(hit_in(src, d, os), None, "{src}");
         }
 
         // Scoped npm package names are allowed in rules.json match.program, while file paths stay rejected
@@ -1304,5 +1298,33 @@ mod tests {
         assert!(named(&f.rules, "scoped-ok").is_some());
         assert!(named(&f.rules, "path-err").is_none());
         assert_eq!(f.errors.len(), 1, "{:?}", f.errors);
+    }
+
+    #[test]
+    fn disable_defaults_example_turns_off_default_rules() {
+        let text = include_str!("../../../examples/rules/disable-defaults.json");
+        let parsed = parse_file(text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert!(!parsed.disable.is_empty());
+
+        let p = temp_file("example-disable-defaults", text);
+        let loaded = load(Some(&p));
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+        assert!(loaded.found);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(loaded.disabled, parsed.disable);
+        for name in &parsed.disable {
+            assert!(named(&loaded.rules, name).is_none(), "{name}");
+        }
+        // Disabled default rules no longer match, while other default rules remain active
+        let invs_refresh = invocations(Dialect::Sh, "gh auth refresh").unwrap();
+        assert!(find(&loaded.rules, &invs_refresh, Os::Linux).is_empty());
+        let invs_az = invocations(Dialect::Sh, "az login").unwrap();
+        assert!(find(&loaded.rules, &invs_az, Os::Linux).is_empty());
+        let invs_gh = invocations(Dialect::Sh, "gh auth login").unwrap();
+        assert_eq!(
+            find(&loaded.rules, &invs_gh, Os::Linux)[0].rule.name,
+            "gh-auth-login"
+        );
     }
 }

@@ -38,7 +38,7 @@ From top to bottom:
   (`--password`, `--token`, the value of `name=value`) are masked.
 - **The red line**: "Deny any confirmation screen that comes without this window."
 
-A rule that waits (administrator rights and Playwright Extension tab access, by default) adds **Continue** and **Stop** and the seconds left to answer
+A rule that waits (administrator rights, by default) adds **Continue** and **Stop** and the seconds left to answer
 (60 by default; without an answer the command does not run). The command starts only after Continue. Only a click
 answers: the window never takes the focus, has no default button, and ignores a click in its first 400 ms, so a key
 typed elsewhere or a click meant for something else does not answer it.
@@ -324,7 +324,6 @@ The default rules (`ask-reason rules` lists the rules in effect):
 | `gcloud-auth-login` | `gcloud auth login` | a sign-in to Google Cloud in the browser | no |
 | `gcloud-adc-login` | `gcloud auth application-default login` | credentials for programs on Google Cloud | no |
 | `aws-sso-login` | `aws sso login` | a sign-in to AWS IAM Identity Center | no |
-| `playwright-cli-attach` | `playwright-cli` (`.cmd`, `.sh`, `.ps1`, `@playwright/cli`) `attach` with `--extension` | browser tab access (Playwright Extension) | yes |
 
 Your rules go in a JSON file: `%LOCALAPPDATA%\ask-reason\rules.json` on Windows,
 `${XDG_CONFIG_HOME:-~/.config}/ask-reason/rules.json` on Linux and WSL, or the path in `ASK_REASON_RULES`. ask-reason
@@ -371,6 +370,15 @@ reads it on each call and never writes it.
 
 A file with errors: the rules it gives with errors are left out (all of it, when it is not JSON), the hook warns on
 stderr, and `ask-reason rules` lists the errors and exits 2.
+
+Ready-to-copy example files under [`examples/rules/`](examples/rules/):
+
+- [`examples/rules/playwright-cli.json`](examples/rules/playwright-cli.json): warns and waits for Continue before
+  `playwright-cli attach --extension` triggers the Playwright Extension tab access prompt (matches `playwright-cli`,
+  wrapper scripts such as `.cmd` / `.sh` / `.ps1`, and `npx @playwright/cli`; adapt the program list to your own
+  wrapper script names).
+- [`examples/rules/disable-defaults.json`](examples/rules/disable-defaults.json): turns off selected default rules with
+  `"disable"`.
 
 ## Settings window and Windows notifications
 

@@ -1,0 +1,6 @@
+{
+  "disable": [
+    "gh-auth-refresh",
+    "az-login"
+  ]
+}

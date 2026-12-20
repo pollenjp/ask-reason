@@ -36,6 +36,7 @@
                 ./Cargo.lock
                 ./crates/ask-reason-core
                 ./crates/ask-reason
+                ./examples
                 ./skill
               ];
             };
