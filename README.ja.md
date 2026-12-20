@@ -36,7 +36,7 @@ ask-reason は、エージェントの理由と呼び出しの事実を先に見
   `name=value` の値) は伏せます。
 - **赤い行**: 「このウィンドウが出ていない確認の画面は拒否してください」
 
-待つ規則 (既定では管理者の権限) のウィンドウは、**続ける**・**やめる**と、答えを待つ残り秒 (既定 60 秒。答えが無ければ
+待つ規則 (既定では管理者の権限と Playwright Extension のタブ操作の許可) のウィンドウは、**続ける**・**やめる**と、答えを待つ残り秒 (既定 60 秒。答えが無ければ
 コマンドは動きません) を出します。コマンドは「続ける」の後にだけ動きます。答えはクリックだけです。ウィンドウは
 フォーカスを取らず、既定のボタンも持たず、出てから 400 ms のクリックを受けません。ほかで打ったキーや、ほかへの
 つもりのクリックでは答えになりません。
@@ -274,9 +274,11 @@ hook が呼び出しにすること:
   1 度だけで、同じ会話の、120 秒のうちです。ほかに違いがある呼び出しと、「やめる」・時間切れの後の打ち直しは、
   今までどおり聞きます。
 - hook が見るのは、コマンドの字から読めるコマンドです。`env`・`sudo`・`gsudo`・`timeout`・`nix develop --command`・
-  `bash -c '…'`・`eval`・`cmd /c …`・`pwsh -Command '…'`・`Start-Process`・`Invoke-Expression` の奥も見ます。引用符の
-  中の語・here document・コメントはコマンドでなく、script の中で動くものは見えません。読めないコマンド (閉じていない
-  引用符・知らない形) は、語のどれかが待つ規則のプログラムの名前なら断り、そうでなければ通します。
+  `mise exec`・`npx`・`bash -c '…'`・`bash <script>`・`eval`・`cmd /c …`・`pwsh -Command '…'`・
+  `powershell`/`pwsh -File <script>`・`pwsh <script>`・`Start-Process`・`Invoke-Expression` の奥も見ます。引用符の
+  中の語・here document・コメントはコマンドでなく、script のファイルの中で動くものは見えません (script の名前と引数だけを
+  見ます)。読めないコマンド (閉じていない引用符・知らない形) は、語のどれかが待つ規則のプログラムの名前なら断り、
+  そうでなければ通します。
 - 終了コード 2 (エージェントが「止める」と読む) は使いません。
 
 ## 理由の書き方
@@ -313,6 +315,7 @@ Antigravity の呼び出しの要約が理由になります。規則は既定�
 | `gcloud-auth-login` | `gcloud auth login` | ブラウザでの Google Cloud へのサインイン | いいえ |
 | `gcloud-adc-login` | `gcloud auth application-default login` | Google Cloud のプログラム用の認証情報 | いいえ |
 | `aws-sso-login` | `aws sso login` | AWS IAM Identity Center へのサインイン | いいえ |
+| `playwright-cli-attach` | `playwright-cli` (`.cmd`・`.sh`・`.ps1`・`@playwright/cli`) の `attach` と `--extension` | ブラウザのタブ操作の許可 (Playwright Extension) | はい |
 
 自分の規則は JSON のファイルに書きます: Windows は `%LOCALAPPDATA%\ask-reason\rules.json`、Linux と WSL は
 `${XDG_CONFIG_HOME:-~/.config}/ask-reason/rules.json`、または `ASK_REASON_RULES` のパス。ask-reason は呼び出しのたびに
@@ -343,7 +346,7 @@ Antigravity の呼び出しの要約が理由になります。規則は既定�
 | --- | --- | --- |
 | `name` | (要る) | 規則の名前。既定の規則と同じ名前なら置き換える |
 | `match` | (要る) | object か、object の list (どれかに当たればよい)。中身は次の欄 |
-| `match.program` | (要る) | ファイル名かその list。大文字小文字を問わず、`.exe` を外して比べる (`gh` は `gh.exe` に当たる)。`.exe` を付けた名前はそのファイルだけに当たる |
+| `match.program` | (要る) | ファイル名 (または `@playwright/cli` のようなスコープ付き npm パッケージ名) かその list。大文字小文字を問わず、`.exe` を外して比べる (`gh` は `gh.exe` に当たる)。`.exe` を付けた名前はそのファイルだけに当たる |
 | `match.args` | `[]` | プログラムの後に続く語 (大文字小文字を問わない)。その前のオプションとその値は飛ばす (`aws --profile dev sso login`) |
 | `match.contains` | `[]` | 引数のどこかにそれぞれある語 (`-Verb:RunAs` は `-Verb` と `RunAs` として数える) |
 | `match.shell` | どちらも | `bash` か `powershell`: コマンドを読むシェル |

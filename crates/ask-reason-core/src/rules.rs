@@ -192,7 +192,8 @@ fn rule(name: &str, matches: Vec<Match>, ask: Both, kind: Kind, wait: bool) -> R
     }
 }
 
-/// The default rules: administrator rights on Windows (they wait for Continue) and sign-ins in the browser.
+/// The default rules: administrator rights on Windows, Playwright Extension tab access (they wait for Continue), and
+/// sign-ins in the browser.
 pub fn defaults() -> Vec<Rule> {
     let uac = ask_of(Kind::Uac);
     let on = |mut x: Match, os: Os| {
@@ -216,6 +217,31 @@ pub fn defaults() -> Vec<Rule> {
     let mut start = m(&["start-process", "start", "saps"], &[]);
     start.contains = vec!["runas".to_owned()];
     start.shell = Some(Shell::Powershell);
+    let mut playwright_attach = m(
+        &[
+            "playwright-cli",
+            "playwright-cli.cmd",
+            "playwright-cli.sh",
+            "playwright-cli.ps1",
+            "@playwright/cli",
+        ],
+        &["attach"],
+    );
+    playwright_attach.contains = vec!["--extension".to_owned()];
+    let mut playwright = rule(
+        "playwright-cli-attach",
+        vec![playwright_attach],
+        both(
+            "Browser tab access (Playwright Extension): Playwright opens a tab in your browser and asks you to choose and allow which tab or tab group it may control.",
+            "ブラウザのタブ操作の許可 (Playwright Extension) を求めます。ブラウザに接続許可のタブが開き、操作を許すタブやタブグループを選ぶよう求めます。",
+        ),
+        Kind::Approval,
+        true,
+    );
+    playwright.where_ = Some(both(
+        "In your web browser (Playwright Extension connection tab).",
+        "ブラウザ (Playwright Extension の接続許可タブ)。",
+    ));
     vec![
         rule(
             "gsudo",
@@ -296,6 +322,7 @@ pub fn defaults() -> Vec<Rule> {
             Kind::Login,
             false,
         ),
+        playwright,
     ]
 }
 
@@ -605,7 +632,10 @@ fn parse_match(o: &Map<String, Value>) -> Result<Match, String> {
         }
     }
     let program = words(o.get("program"), "program", true)?;
-    if program.iter().any(|p| p.contains(['/', '\\'])) {
+    if program
+        .iter()
+        .any(|p| p.contains(['/', '\\']) && !crate::shell::is_scoped_npm_package(p))
+    {
         return Err("\"program\" is a file name, not a path".to_owned());
     }
     let shell = match o.get("shell").map(|s| s.as_str()) {
@@ -1125,5 +1155,154 @@ mod tests {
         assert!(r.errors[0].contains("r-bad-val") && r.errors[0].contains("\"sound\""));
         assert!(r.errors[1].contains("r-bad-type") && r.errors[1].contains("must be a string"));
         std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn playwright_cli_attach_rule_matches_and_ignores_other_commands() {
+        let rules = defaults();
+        let rule = named(&rules, "playwright-cli-attach").unwrap();
+        assert_eq!(rule.kind, Kind::Approval);
+        assert!(rule.wait);
+        assert!(rule.require_reason);
+        assert_eq!(rule.display, Display::Window);
+        assert!(rule.where_text().en.contains("Playwright Extension"));
+        assert!(rule.where_text().ja.contains("Playwright Extension"));
+
+        for (src, d, os) in [
+            (
+                "playwright-cli attach --extension=chrome --session=demo",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "playwright-cli attach --extension=chrome --session=demo",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+            (
+                "playwright-cli -s=demo attach --extension",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "playwright-cli -s demo attach --extension=msedge",
+                Dialect::Sh,
+                Os::Wsl,
+            ),
+            (
+                "playwright-cli.cmd attach --extension=chrome",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+            (
+                "/path/to/playwright-cli.sh attach --extension=chrome",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "bash /path/to/playwright-cli.sh attach --extension=chrome",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "& 'C:\\path\\playwright-cli.ps1' attach --extension=chrome",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+            (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\path\\playwright-cli.ps1' attach --extension=chrome",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+            (
+                "powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\\path\\playwright-cli.ps1' attach --extension=chrome",
+                Dialect::Sh,
+                Os::Wsl,
+            ),
+            (
+                "powershell -NoProfile -File:C:\\path\\playwright-cli.ps1 attach --extension=chrome",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+            (
+                "pwsh -NoProfile -File /path/playwright-cli.ps1 attach --extension=chrome",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "pwsh /path/playwright-cli.ps1 attach --extension",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+            (
+                "mise exec node@24.0.0 npm:@playwright/cli@1.0.0 -- playwright-cli attach --extension=chrome",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "npx -y @playwright/cli attach --extension=chrome",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "npx --yes @playwright/cli@0.1.0 attach --extension=msedge",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "npx -y playwright-cli@1.0.0 attach --extension",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+        ] {
+            assert_eq!(
+                hit(src, d, os).as_deref(),
+                Some("playwright-cli-attach"),
+                "{src}"
+            );
+        }
+
+        for (src, d, os) in [
+            (
+                "playwright-cli open https://example.com",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "playwright-cli attach --cdp http://localhost:9222",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "playwright-cli attach --endpoint ws://localhost:9222",
+                Dialect::Ps,
+                Os::Windows,
+            ),
+            ("playwright-cli snapshot", Dialect::Sh, Os::Linux),
+            ("playwright-cli attach", Dialect::Sh, Os::Linux),
+            (
+                "bash -s /path/to/playwright-cli.sh attach --extension=chrome",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+            (
+                "npx -y @playwright/cli open https://example.com",
+                Dialect::Sh,
+                Os::Linux,
+            ),
+        ] {
+            assert_eq!(hit(src, d, os), None, "{src}");
+        }
+
+        // Scoped npm package names are allowed in rules.json match.program, while file paths stay rejected
+        let f = parse_file(
+            r#"{"rules": [
+                {"name": "scoped-ok", "match": {"program": "@example/tool", "args": ["auth"]}},
+                {"name": "path-err", "match": {"program": "/usr/local/bin/tool"}}
+            ]}"#,
+        );
+        assert!(named(&f.rules, "scoped-ok").is_some());
+        assert!(named(&f.rules, "path-err").is_none());
+        assert_eq!(f.errors.len(), 1, "{:?}", f.errors);
     }
 }

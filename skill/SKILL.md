@@ -2,11 +2,12 @@
 name: ask-reason
 description: >-
   Use when a command you run will ask the person for something (administrator rights through UAC, gsudo or Windows
-  sudo, a sign-in in the web browser such as gh auth login, az login, gcloud auth login or aws sso login, or anything a
-  rule of ask-reason names) on a machine where ask-reason's hook stands in front of your shell tool, or when that hook
-  denied a command for a missing reason, or because the person chose Stop or did not answer. Covers how to give the
-  reason (ASK_REASON before the command, or ask-reason run --reason), what to do when a command is denied, and why
-  you must not run a stopped command again.
+  sudo, browser tab access through Playwright Extension such as playwright-cli attach --extension, a sign-in in the web
+  browser such as gh auth login, az login, gcloud auth login or aws sso login, or anything a rule of ask-reason names)
+  on a machine where ask-reason's hook stands in front of your shell tool, or when that hook denied a command for a
+  missing reason, or because the person chose Stop or did not answer. Covers how to give the reason (ASK_REASON before
+  the command, or ask-reason run --reason), what to do when a command is denied, and why you must not run a stopped
+  command again.
 ---
 
 # ask-reason
@@ -38,8 +39,9 @@ $env:ASK_REASON = 'restart the print spooler that hangs the build'; gsudo Restar
   description that says what for. `ASK_REASON` in the command comes first.
 - In Antigravity, your summary of the command (`toolSummary`) is the reason when the command has none.
 - Codex has no description: write `ASK_REASON` in the command.
-- The hook reads the command and does not change it. It sees the commands it can read in the text (also inside
-  `bash -c '…'`, `env`, `timeout`, `nix develop --command`, `pwsh -Command '…'`), not those inside a script.
+- The hook reads the command and does not change it. It sees the commands it can read in the text (also through
+  `bash -c '…'`, `bash <script>`, `env`, `timeout`, `nix develop --command`, `mise exec`, `npx`, `pwsh -Command '…'`,
+  `powershell`/`pwsh -File <script>`, `pwsh <script>`), not what runs inside a script file.
 - From a script or a terminal, wrap the command: `ask-reason run --reason '<why>' -- <command…>`. The window stays
   while the command runs; `ask-reason run` exits with the command's exit code.
 

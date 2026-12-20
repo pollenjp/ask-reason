@@ -38,7 +38,7 @@ From top to bottom:
   (`--password`, `--token`, the value of `name=value`) are masked.
 - **The red line**: "Deny any confirmation screen that comes without this window."
 
-A rule that waits (administrator rights, by default) adds **Continue** and **Stop** and the seconds left to answer
+A rule that waits (administrator rights and Playwright Extension tab access, by default) adds **Continue** and **Stop** and the seconds left to answer
 (60 by default; without an answer the command does not run). The command starts only after Continue. Only a click
 answers: the window never takes the focus, has no default button, and ignores a click in its first 400 ms, so a key
 typed elsewhere or a click meant for something else does not answer it.
@@ -282,10 +282,11 @@ What the hook does with a call:
   Continue, in the same session, within 120 seconds. A call with any other difference, and a retry after Stop or no
   answer, is asked as usual.
 - The hook sees the commands it can read in the text, also through `env`, `sudo`, `gsudo`, `timeout`,
-  `nix develop --command`, `bash -c '…'`, `eval`, `cmd /c …`, `pwsh -Command '…'`, `Start-Process` and
-  `Invoke-Expression`. Words in quotes, here-documents and comments are not commands, and what a script runs is not
-  seen. A command it cannot read (an unbalanced quote, a form it does not know) is denied when one of its words names
-  the program of a rule that waits, and let through otherwise.
+  `nix develop --command`, `mise exec`, `npx`, `bash -c '…'`, `bash <script>`, `eval`, `cmd /c …`,
+  `pwsh -Command '…'`, `powershell`/`pwsh -File <script>`, `pwsh <script>`, `Start-Process` and `Invoke-Expression`.
+  Words in quotes, here-documents and comments are not commands, and what runs inside a script file is not seen (only
+  the script name and its arguments). A command it cannot read (an unbalanced quote, a form it does not know) is denied
+  when one of its words names the program of a rule that waits, and let through otherwise.
 - It never exits 2 (which an agent reads as "block").
 
 ## Giving a reason
@@ -323,6 +324,7 @@ The default rules (`ask-reason rules` lists the rules in effect):
 | `gcloud-auth-login` | `gcloud auth login` | a sign-in to Google Cloud in the browser | no |
 | `gcloud-adc-login` | `gcloud auth application-default login` | credentials for programs on Google Cloud | no |
 | `aws-sso-login` | `aws sso login` | a sign-in to AWS IAM Identity Center | no |
+| `playwright-cli-attach` | `playwright-cli` (`.cmd`, `.sh`, `.ps1`, `@playwright/cli`) `attach` with `--extension` | browser tab access (Playwright Extension) | yes |
 
 Your rules go in a JSON file: `%LOCALAPPDATA%\ask-reason\rules.json` on Windows,
 `${XDG_CONFIG_HOME:-~/.config}/ask-reason/rules.json` on Linux and WSL, or the path in `ASK_REASON_RULES`. ask-reason
@@ -353,7 +355,7 @@ reads it on each call and never writes it.
 | --- | --- | --- |
 | `name` | (needed) | the rule's name; a default rule of the same name is replaced |
 | `match` | (needed) | an object, or a list of objects (any of them matches), with: |
-| `match.program` | (needed) | a file name, or a list of them; compared in any case, without `.exe` (`gh` matches `gh.exe`); a name with `.exe` matches only that file |
+| `match.program` | (needed) | a file name (or a scoped npm package name such as `@playwright/cli`), or a list of them; compared in any case, without `.exe` (`gh` matches `gh.exe`); a name with `.exe` matches only that file |
 | `match.args` | `[]` | the words that must follow the program (any case); options before them, and their values, are skipped (`aws --profile dev sso login`) |
 | `match.contains` | `[]` | words that must each be among the arguments (`-Verb:RunAs` counts as `-Verb` and `RunAs`) |
 | `match.shell` | either | `bash` or `powershell`: the shell the command is read in |
