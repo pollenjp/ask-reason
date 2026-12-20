@@ -60,8 +60,23 @@ impl Dialect {
     }
 }
 
+/// Whether `word` is a scoped npm package name (`@scope/pkg`, without another path separator).
+pub(crate) fn is_scoped_npm_package(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix('@') else {
+        return false;
+    };
+    let Some((scope, pkg)) = rest.split_once('/') else {
+        return false;
+    };
+    !scope.is_empty() && !pkg.is_empty() && !scope.contains('\\') && !pkg.contains(['/', '\\'])
+}
+
 /// A command's name as rules compare it: its file name in lowercase, without `.exe`.
+/// Scoped npm package names (`@scope/pkg`) are kept intact in lowercase.
 pub fn program_name(word: &str) -> String {
+    if is_scoped_npm_package(word) {
+        return word.to_lowercase();
+    }
     let file = word.rsplit(['/', '\\']).next().unwrap_or(word);
     let lower = file.to_lowercase();
     match lower.strip_suffix(".exe") {
@@ -71,7 +86,11 @@ pub fn program_name(word: &str) -> String {
 }
 
 /// A command's file name in lowercase, `.exe` kept (for rules that name `sudo.exe`).
+/// Scoped npm package names (`@scope/pkg`) are kept intact in lowercase.
 pub fn file_name(word: &str) -> String {
+    if is_scoped_npm_package(word) {
+        return word.to_lowercase();
+    }
     word.rsplit(['/', '\\'])
         .next()
         .unwrap_or(word)
@@ -151,6 +170,13 @@ fn walk(words: &[Word], dialect: Dialect, top: usize, depth: usize, out: &mut Ve
             top,
             assignments: assignments(i),
         }),
+        resolve::Resolved::Named(program, args_from) => out.push(Invocation {
+            program,
+            args: words.get(args_from..).unwrap_or(&[]).to_vec(),
+            dialect,
+            top,
+            assignments: Vec::new(),
+        }),
         resolve::Resolved::Text(text, d) => {
             if let Some(inner) = d.parse_at(&text, depth + 1) {
                 for s in &inner {
@@ -179,8 +205,12 @@ mod tests {
         assert_eq!(program_name("/usr/bin/gh"), "gh");
         assert_eq!(program_name(r"C:\Tools\GSUDO.EXE"), "gsudo");
         assert_eq!(program_name("sudo.exe"), "sudo");
+        assert_eq!(program_name("@playwright/cli"), "@playwright/cli");
+        assert_eq!(program_name("@Playwright/CLI"), "@playwright/cli");
+        assert_eq!(program_name("/usr/bin/@playwright/cli"), "cli");
         assert_eq!(file_name(r"C:\Windows\System32\sudo.exe"), "sudo.exe");
         assert_eq!(file_name("Start-Process"), "start-process");
+        assert_eq!(file_name("@playwright/cli"), "@playwright/cli");
     }
 
     #[test]
@@ -203,9 +233,30 @@ mod tests {
         assert_eq!(
             programs(
                 Dialect::Sh,
+                "bash /path/to/playwright-cli.sh attach --extension=chrome"
+            ),
+            vec!["bash", "playwright-cli.sh"]
+        );
+        assert_eq!(
+            programs(
+                Dialect::Sh,
                 "pwsh -NoProfile -Command 'Start-Process x -Verb RunAs'"
             ),
             vec!["pwsh", "start-process", "x"]
+        );
+        assert_eq!(
+            programs(
+                Dialect::Ps,
+                "powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\path\\playwright-cli.ps1' attach --extension=chrome"
+            ),
+            vec!["powershell", "playwright-cli.ps1"]
+        );
+        assert_eq!(
+            programs(
+                Dialect::Sh,
+                "npx -y @playwright/cli@0.1.0 attach --extension=chrome"
+            ),
+            vec!["npx", "@playwright/cli"]
         );
         assert_eq!(
             programs(Dialect::Ps, "gsudo net stop spooler"),

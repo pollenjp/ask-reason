@@ -38,8 +38,9 @@ $env:ASK_REASON = 'restart the print spooler that hangs the build'; gsudo Restar
   description that says what for. `ASK_REASON` in the command comes first.
 - In Antigravity, your summary of the command (`toolSummary`) is the reason when the command has none.
 - Codex has no description: write `ASK_REASON` in the command.
-- The hook reads the command and does not change it. It sees the commands it can read in the text (also inside
-  `bash -c '…'`, `env`, `timeout`, `nix develop --command`, `pwsh -Command '…'`), not those inside a script.
+- The hook reads the command and does not change it. It sees the commands it can read in the text (also through
+  `bash -c '…'`, `bash <script>`, `env`, `timeout`, `nix develop --command`, `mise exec`, `npx`, `pwsh -Command '…'`,
+  `powershell`/`pwsh -File <script>`, `pwsh <script>`), not what runs inside a script file.
 - From a script or a terminal, wrap the command: `ask-reason run --reason '<why>' -- <command…>`. The window stays
   while the command runs; `ask-reason run` exits with the command's exit code.
 

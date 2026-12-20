@@ -1559,3 +1559,105 @@ fn settings_commands_on_windows_and_linux() {
     assert_eq!(code, 0);
     assert!(out.contains("ask-reason settings"), "{out}");
 }
+
+#[test]
+fn playwright_cli_attach_waits_for_approval_and_requires_reason() {
+    let example_rules = include_str!("../../../../examples/rules/playwright-cli.json");
+    let ps_cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\path\\playwright-cli.ps1' attach --extension=chrome";
+    let ps_input = json!({
+        "session_id": "s",
+        "hook_event_name": "PreToolUse",
+        "permission_mode": "default",
+        "tool_name": "PowerShell",
+        "tool_input": { "command": ps_cmd, "description": "Attach to the signed-in browser tab to inspect the layout" },
+        "tool_use_id": "toolu_pw_1",
+    })
+    .to_string();
+
+    // Without rules.json (default rules only), playwright-cli attach passes through
+    let p_default = Fake::new(Os::Windows);
+    let (code, out, err) = cli(&p_default, &["hook", "claude"], &ps_input);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    assert!(p_default.calls().is_empty(), "{:?}", p_default.calls());
+
+    // With examples/rules/playwright-cli.json loaded, PowerShell wrapper invocation waits for Continue/Stop
+    let mut p_ok = Fake::new(Os::Windows);
+    p_ok.rules_file(example_rules);
+    p_ok.asked = Asked::Continue;
+    let (code, out, err) = cli(&p_ok, &["hook", "claude"], &ps_input);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    assert!(p_ok.calls().iter().any(|c| c.starts_with("ask ")));
+    let req = p_ok.last();
+    assert_eq!(req.rule.as_deref(), Some("playwright-cli-attach"));
+    assert_eq!(req.kind, Kind::Approval);
+    assert!(req.wait);
+    assert_eq!(
+        req.reason.as_deref(),
+        Some("Attach to the signed-in browser tab to inspect the layout")
+    );
+
+    let mut p_stop = Fake::new(Os::Windows);
+    p_stop.rules_file(example_rules);
+    p_stop.asked = Asked::Stop;
+    let (code, out, _) = cli(&p_stop, &["hook", "claude"], &ps_input);
+    assert_eq!(code, 0);
+    let why = denial("claude", &out).expect("denied on Stop");
+    assert!(why.contains("pressed Stop"), "{why}");
+
+    // Without a reason, the hook denies before opening any window
+    let p_no_reason = Fake::new(Os::Linux);
+    p_no_reason.rules_file(example_rules);
+    let (code, out, _) = cli(
+        &p_no_reason,
+        &["hook", "codex"],
+        &codex(
+            "PreToolUse",
+            "bash /path/to/playwright-cli.sh attach --extension=chrome",
+        ),
+    );
+    assert_eq!(code, 0);
+    let why = denial("codex", &out).expect("denied without reason");
+    assert!(why.contains("ASK_REASON='"), "{why}");
+    assert!(
+        !p_no_reason
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("ask ") || c.starts_with("show "))
+    );
+    assert_eq!(p_no_reason.records()[0]["why"], "no-reason");
+
+    // Reason given via ASK_REASON before npx is picked up for the resolved scoped package
+    let p_npx = Fake::new(Os::Linux);
+    p_npx.rules_file(example_rules);
+    let (code, out, _) = cli(
+        &p_npx,
+        &["hook", "codex"],
+        &codex(
+            "PreToolUse",
+            "ASK_REASON='Inspect the open docs tab' npx -y @playwright/cli@0.1.0 attach --extension=chrome",
+        ),
+    );
+    assert_eq!((code, out.as_str()), (0, ""));
+    let req = p_npx.last();
+    assert_eq!(req.rule.as_deref(), Some("playwright-cli-attach"));
+    assert_eq!(req.reason.as_deref(), Some("Inspect the open docs tab"));
+    assert!(req.wait);
+
+    // Non-extension playwright-cli commands pass through without opening a window
+    let p_pass = Fake::new(Os::Linux);
+    p_pass.rules_file(example_rules);
+    for cmd in [
+        "playwright-cli open https://example.com",
+        "playwright-cli attach --cdp http://localhost:9222",
+        "playwright-cli snapshot",
+        "playwright-cli attach",
+    ] {
+        let (code, out, _) = cli(
+            &p_pass,
+            &["hook", "claude"],
+            &claude("PreToolUse", cmd, "Inspect page"),
+        );
+        assert_eq!((code, out.as_str()), (0, ""), "{cmd}");
+    }
+    assert!(p_pass.calls().is_empty(), "{:?}", p_pass.calls());
+}

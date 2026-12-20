@@ -10,6 +10,9 @@ use super::{Dialect, Word, program_name, sh};
 pub enum Resolved {
     /// The program is the word at this index, its arguments follow.
     At(usize),
+    /// The program name extracted from a combined word (such as `-File:<script>` or `pkg@version`), with its arguments
+    /// starting at this index.
+    Named(String, usize),
     /// A command string run by a shell (`bash -c '…'`, `eval …`, `pwsh -c '…'`, `flock … -c '…'`).
     Text(String, Dialect),
     /// Nothing that can be seen: no words, a program made of expansions.
@@ -53,7 +56,7 @@ fn joined(words: &[Word]) -> Option<String> {
         .map(|v| v.join(" "))
 }
 
-/// PowerShell's options that take a value (before `-Command`).
+/// PowerShell's options that take a value (before `-Command` or `-File`).
 const PWSH_VALUED: &[&str] = &[
     "-executionpolicy",
     "-ep",
@@ -61,6 +64,7 @@ const PWSH_VALUED: &[&str] = &[
     "-workingdirectory",
     "-wd",
     "-configurationname",
+    "-configurationfile",
     "-config",
     "-outputformat",
     "-of",
@@ -77,24 +81,67 @@ const PWSH_VALUED: &[&str] = &[
     "-psconsolefile",
 ];
 
-/// The command text of `pwsh` or `powershell` (the words from `i`, after the program): the words after `-Command` (or
-/// an abbreviation of it), joined. Windows PowerShell (`powershell`) also takes the rest of its line as the command when
-/// a word that is not an option comes first; PowerShell 7 (`pwsh`) takes it as a script file.
-fn powershell_text(words: &[Word], i: usize, windows_powershell: bool) -> Resolved {
+/// What `pwsh` or `powershell` runs (the words from `i`, after the program):
+/// - `-Command` (or a prefix of it, or `-Command:<text>`): the command text joined, in PowerShell dialect.
+/// - `-File` (or a prefix of it, or `-File:<script>`): the script at its word index (or named when attached with `:`).
+/// - `-EncodedCommand` (or a prefix of it / `-ec`): opaque, returns `Nothing`.
+/// - First non-option word: Windows PowerShell (`powershell`) takes the rest of the line as `-Command`; PowerShell 7
+///   (`pwsh`) takes it as a script file.
+fn powershell_target(words: &[Word], i: usize, windows_powershell: bool) -> Resolved {
     let mut k = i;
     while let Some(w) = words.get(k) {
         let v = w.value.to_ascii_lowercase();
-        if v.len() >= 2 && "-command".starts_with(&v) {
+        let (opt, inline_val) = match v.split_once(':') {
+            Some((o, _)) => (o, Some(&w.value[o.len() + 1..])),
+            None => (v.as_str(), None),
+        };
+        if opt.len() >= 2 && "-command".starts_with(opt) {
+            if let Some(head) = inline_val {
+                if !w.literal {
+                    return Resolved::Nothing;
+                }
+                let mut parts = Vec::new();
+                if !head.is_empty() {
+                    parts.push(head);
+                }
+                for rest in words.get(k + 1..).unwrap_or(&[]) {
+                    if !rest.literal {
+                        return Resolved::Nothing;
+                    }
+                    parts.push(rest.value.as_str());
+                }
+                let text = parts.join(" ");
+                return if text.is_empty() {
+                    Resolved::Nothing
+                } else {
+                    Resolved::Text(text, Dialect::Ps)
+                };
+            }
             return match joined(words.get(k + 1..).unwrap_or(&[])) {
                 Some(text) if !text.is_empty() => Resolved::Text(text, Dialect::Ps),
                 _ => Resolved::Nothing,
             };
         }
-        if v.len() >= 2 && ("-file".starts_with(&v) || "-encodedcommand".starts_with(&v)) {
+        if opt.len() >= 2 && "-file".starts_with(opt) {
+            if let Some(script) = inline_val {
+                return if w.literal && !script.is_empty() && script != "-" {
+                    Resolved::Named(script.to_owned(), k + 1)
+                } else {
+                    Resolved::Nothing
+                };
+            }
+            return match words.get(k + 1) {
+                Some(s) if s.literal && !s.value.is_empty() && s.value != "-" => {
+                    Resolved::At(k + 1)
+                }
+                _ => Resolved::Nothing,
+            };
+        }
+        if (opt.len() >= 2 && "-encodedcommand".starts_with(opt)) || opt == "-ec" {
             return Resolved::Nothing;
         }
         if v.starts_with('-') {
-            k += if PWSH_VALUED.contains(&v.as_str()) {
+            k += if inline_val.is_none() && PWSH_VALUED.contains(&opt) {
                 2
             } else {
                 1
@@ -107,9 +154,90 @@ fn powershell_text(words: &[Word], i: usize, windows_powershell: bool) -> Resolv
                 _ => Resolved::Nothing,
             };
         }
-        return Resolved::Nothing;
+        return if w.literal && !w.value.is_empty() && w.value != "-" {
+            Resolved::At(k)
+        } else {
+            Resolved::Nothing
+        };
     }
     Resolved::Nothing
+}
+
+/// `npx` options that take a separate value word (`--opt=val` is a single word).
+const NPX_VALUED: &[&str] = &[
+    "-p",
+    "--package",
+    "-w",
+    "--workspace",
+    "--node-arg",
+    "--cache",
+    "--registry",
+    "--userconfig",
+    "--prefix",
+    "--shell",
+    "--loglevel",
+];
+
+/// Strips a trailing `@<version>` from an npm package spec (`pkg@1.0.0`, `@scope/pkg@1.0.0`), returning `None` when
+/// there is no version suffix or the word looks like a file path.
+fn strip_npm_version(s: &str) -> Option<&str> {
+    if let Some(rest) = s.strip_prefix('@') {
+        let slash = rest.find('/')?;
+        let after_slash = &rest[slash + 1..];
+        if after_slash.contains(['/', '\\']) {
+            return None;
+        }
+        let at = after_slash.find('@')?;
+        let end = 1 + slash + 1 + at;
+        (at > 0 && end < s.len() - 1).then_some(&s[..end])
+    } else {
+        if s.contains(['/', '\\']) {
+            return None;
+        }
+        let at = s.find('@')?;
+        (at > 0 && at < s.len() - 1).then_some(&s[..at])
+    }
+}
+
+/// What `npx` runs (the words from `i`, after `npx`).
+fn npx_target(words: &[Word], i: usize) -> Resolved {
+    let mut k = i;
+    while let Some(w) = words.get(k) {
+        let v = w.value.as_str();
+        if v == "--" {
+            k += 1;
+            break;
+        }
+        if v == "-c" || v == "--call" {
+            return match words.get(k + 1) {
+                Some(c) if c.literal && !c.value.is_empty() => {
+                    Resolved::Text(c.value.clone(), Dialect::Sh)
+                }
+                _ => Resolved::Nothing,
+            };
+        }
+        if let Some(cmd) = v.strip_prefix("--call=") {
+            return if w.literal && !cmd.is_empty() {
+                Resolved::Text(cmd.to_owned(), Dialect::Sh)
+            } else {
+                Resolved::Nothing
+            };
+        }
+        if !v.starts_with('-') || v == "-" {
+            break;
+        }
+        k += if NPX_VALUED.contains(&v) { 2 } else { 1 };
+    }
+    let Some(target) = words.get(k) else {
+        return Resolved::Nothing;
+    };
+    if !target.literal || target.value.is_empty() || target.value == "-" {
+        return Resolved::Nothing;
+    }
+    if let Some(stripped) = strip_npm_version(&target.value) {
+        return Resolved::Named(stripped.to_owned(), k + 1);
+    }
+    Resolved::At(k)
 }
 
 /// The parameters of Start-Process that take no value.
@@ -316,28 +444,59 @@ pub fn resolve(words: &[Word], from: usize) -> (Vec<usize>, Resolved) {
                 }
             }
             "direnv" if next(1) == Some("exec") => i + 3,
+            "npx" | "npx.cmd" => {
+                return match npx_target(words, i + 1) {
+                    Resolved::Nothing => (wrappers, Resolved::At(at)),
+                    other => {
+                        wrappers.push(at);
+                        (wrappers, other)
+                    }
+                };
+            }
             "bash" | "sh" | "zsh" | "dash" | "ksh" | "mksh" | "ash" => {
-                // `-c` (alone or among other letters: `-lc`, `-ec`), then the command string; the value of `-o`
-                // (`-o pipefail`, also at the end of a group: `-euo pipefail`) and of the rc file is skipped
+                // `-c` (alone or among other letters: `-lc`, `-ec`), then the command string; `-s` reads commands from
+                // stdin (following words are positional parameters, not a script); otherwise the first non-option word
+                // is a script file. The value of `-o` (`-o pipefail`, also at the end of a group: `-euo pipefail`) and
+                // of the rc file is skipped.
                 let mut k = i + 1;
                 let mut command = false;
+                let mut stdin_cmds = false;
                 while let Some(o) = words.get(k) {
                     let v = o.value.as_str();
-                    let group = (v.starts_with('-') || v.starts_with('+')) && !v.starts_with("--");
-                    if !(group || v.starts_with("--")) || v.len() < 2 || v == "--" {
+                    if v == "--" {
+                        k += 1;
                         break;
                     }
-                    if group && v.contains('c') {
-                        command = true;
+                    let group = (v.starts_with('-') || v.starts_with('+')) && !v.starts_with("--");
+                    if !(group || v.starts_with("--")) || v.len() < 2 {
+                        break;
+                    }
+                    if group && v.starts_with('-') {
+                        if v.contains('c') {
+                            command = true;
+                        }
+                        if v.contains('s') {
+                            stdin_cmds = true;
+                        }
                     }
                     let valued =
                         (group && v.ends_with(['o', 'O'])) || v == "--rcfile" || v == "--init-file";
                     k += if valued { 2 } else { 1 };
                 }
                 return match words.get(k) {
-                    Some(c) if command && c.literal => {
+                    Some(c) if command && c.literal && !c.value.is_empty() => {
                         wrappers.push(at);
                         (wrappers, Resolved::Text(c.value.clone(), Dialect::Sh))
+                    }
+                    Some(c)
+                        if !command
+                            && !stdin_cmds
+                            && c.literal
+                            && !c.value.is_empty()
+                            && c.value != "-" =>
+                    {
+                        wrappers.push(at);
+                        (wrappers, Resolved::At(k))
                     }
                     _ => (wrappers, Resolved::At(at)),
                 };
@@ -387,12 +546,12 @@ pub fn resolve(words: &[Word], from: usize) -> (Vec<usize>, Resolved) {
                 }
             }
             "pwsh" | "powershell" => {
-                return match powershell_text(words, i + 1, name == "powershell") {
-                    Resolved::Text(text, d) => {
+                return match powershell_target(words, i + 1, name == "powershell") {
+                    Resolved::Nothing => (wrappers, Resolved::At(at)),
+                    other => {
                         wrappers.push(at);
-                        (wrappers, Resolved::Text(text, d))
+                        (wrappers, other)
                     }
-                    _ => (wrappers, Resolved::At(at)),
                 };
             }
             _ => return (wrappers, Resolved::At(i)),
@@ -416,6 +575,7 @@ mod tests {
             .collect();
         let target = match r {
             Resolved::At(i) => Some(program_name(&s.words[i].value)),
+            Resolved::Named(name, _) => Some(program_name(&name)),
             Resolved::Text(t, _) => Some(format!("text: {t}")),
             Resolved::Nothing => None,
         };
@@ -505,6 +665,7 @@ mod tests {
                 .collect();
             let target = match r {
                 Resolved::At(i) => Some(program_name(&s.words[i].value)),
+                Resolved::Named(name, _) => Some(program_name(&name)),
                 Resolved::Text(t, d) => Some(format!("{d:?}: {t}")),
                 Resolved::Nothing => None,
             };
@@ -536,10 +697,142 @@ mod tests {
     }
 
     #[test]
+    fn shells_running_scripts_and_npx() {
+        for (src, wrappers, target) in [
+            ("bash deploy.sh", vec!["bash"], "deploy.sh"),
+            (
+                "bash /path/to/playwright-cli.sh attach --extension=chrome",
+                vec!["bash"],
+                "playwright-cli.sh",
+            ),
+            (
+                "sh -e -- /path/to/playwright-cli.sh attach --extension",
+                vec!["sh"],
+                "playwright-cli.sh",
+            ),
+            (
+                "zsh -o pipefail ./playwright-cli.sh attach --extension",
+                vec!["zsh"],
+                "playwright-cli.sh",
+            ),
+            ("pwsh -File x.ps1", vec!["pwsh"], "x.ps1"),
+            ("pwsh script.ps1", vec!["pwsh"], "script.ps1"),
+            (
+                "pwsh -NoProfile -f /path/playwright-cli.ps1 attach --extension=chrome",
+                vec!["pwsh"],
+                "playwright-cli.ps1",
+            ),
+            (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\path\\playwright-cli.ps1' attach --extension=chrome",
+                vec!["powershell"],
+                "playwright-cli.ps1",
+            ),
+            (
+                "powershell -NoProfile -ExecutionPolicy:Bypass -fi 'C:\\path\\playwright-cli.ps1' attach --extension",
+                vec!["powershell"],
+                "playwright-cli.ps1",
+            ),
+            (
+                "powershell -NoProfile '-File:C:\\path\\playwright-cli.ps1' attach --extension",
+                vec!["powershell"],
+                "playwright-cli.ps1",
+            ),
+            (
+                "pwsh -f:playwright-cli.ps1 attach --extension",
+                vec!["pwsh"],
+                "playwright-cli.ps1",
+            ),
+            (
+                "npx -y playwright-cli attach --extension",
+                vec!["npx"],
+                "playwright-cli",
+            ),
+            (
+                "npx --yes playwright-cli@1.2.3 attach --extension=chrome",
+                vec!["npx"],
+                "playwright-cli",
+            ),
+            (
+                "npx --yes @playwright/cli attach --extension=chrome",
+                vec!["npx"],
+                "@playwright/cli",
+            ),
+            (
+                "npx -y @playwright/cli@0.1.0 attach --extension=msedge",
+                vec!["npx"],
+                "@playwright/cli",
+            ),
+            (
+                "npx -p @playwright/cli@0.1.0 -- playwright-cli attach --extension",
+                vec!["npx"],
+                "playwright-cli",
+            ),
+            (
+                "npx --package=@playwright/cli playwright-cli attach --extension",
+                vec!["npx"],
+                "playwright-cli",
+            ),
+            (
+                "npx -y -c 'playwright-cli attach --extension'",
+                vec!["npx"],
+                "text: playwright-cli attach --extension",
+            ),
+            (
+                "mise exec node@24.0.0 npm:@playwright/cli@1.0.0 -- playwright-cli attach --extension=chrome",
+                vec!["mise"],
+                "playwright-cli",
+            ),
+        ] {
+            let (w, t) = sh_resolve(src);
+            assert_eq!(w, wrappers, "{src}");
+            assert_eq!(t.as_deref(), Some(target), "{src}");
+        }
+        // PowerShell lexer: bare backslashes in -File:C:\... stay intact
+        for (src, wrappers, target) in [
+            (
+                "powershell -NoProfile -File:C:\\path\\playwright-cli.ps1 attach --extension=chrome",
+                vec!["powershell"],
+                "playwright-cli.ps1",
+            ),
+            (
+                "powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\path\\playwright-cli.ps1' attach --extension=chrome",
+                vec!["powershell"],
+                "playwright-cli.ps1",
+            ),
+        ] {
+            let s = &ps::parse(src).unwrap()[0];
+            let (ws, r) = resolve(&s.words, 0);
+            let names: Vec<String> = ws
+                .iter()
+                .map(|&i| program_name(&s.words[i].value))
+                .collect();
+            let got = match r {
+                Resolved::At(i) => Some(program_name(&s.words[i].value)),
+                Resolved::Named(name, _) => Some(program_name(&name)),
+                Resolved::Text(t, _) => Some(format!("text: {t}")),
+                Resolved::Nothing => None,
+            };
+            assert_eq!(names, wrappers, "{src}");
+            assert_eq!(got.as_deref(), Some(target), "{src}");
+        }
+    }
+
+    #[test]
     fn the_wrapper_itself_when_it_runs_nothing_visible() {
-        assert_eq!(sh_resolve("bash deploy.sh").1.as_deref(), Some("bash"));
-        assert_eq!(sh_resolve("pwsh -File x.ps1").1.as_deref(), Some("pwsh"));
-        assert_eq!(sh_resolve("pwsh script.ps1").1.as_deref(), Some("pwsh"));
+        assert_eq!(sh_resolve("bash").1.as_deref(), Some("bash"));
+        assert_eq!(sh_resolve("bash -l").1.as_deref(), Some("bash"));
+        assert_eq!(sh_resolve("bash -s deploy.sh").1.as_deref(), Some("bash"));
+        assert_eq!(sh_resolve("bash -").1.as_deref(), Some("bash"));
+        assert_eq!(sh_resolve("pwsh").1.as_deref(), Some("pwsh"));
+        assert_eq!(sh_resolve("pwsh -NoProfile").1.as_deref(), Some("pwsh"));
+        assert_eq!(sh_resolve("pwsh -File").1.as_deref(), Some("pwsh"));
+        assert_eq!(sh_resolve("pwsh -File -").1.as_deref(), Some("pwsh"));
+        assert_eq!(
+            sh_resolve("pwsh -EncodedCommand AAA=").1.as_deref(),
+            Some("pwsh")
+        );
+        assert_eq!(sh_resolve("npx").1.as_deref(), Some("npx"));
+        assert_eq!(sh_resolve("npx -y").1.as_deref(), Some("npx"));
         assert_eq!(sh_resolve("nix develop").1.as_deref(), Some("nix"));
         assert_eq!(sh_resolve("command -v gh").1, None);
         assert_eq!(sh_resolve("$GH auth login").1, None);
