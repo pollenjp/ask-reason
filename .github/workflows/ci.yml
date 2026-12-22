@@ -31,13 +31,43 @@ jobs:
         run: nix develop path:./nix --command cargo test --locked --workspace
       - name: Build
         run: nix develop path:./nix --command cargo build --locked --package ask-reason
-      # The script that release.yml runs, linted here, then run as there: the versions agree and CHANGELOG.md has their
-      # section. The notes it prints are those that a tag of this version would get.
-      - name: Release notes
+
+  go:
+    name: Go tools (format, vet, lint, vulncheck, tests, release notes)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          minimum_release_age: 7d
+          install_args: --locked
+      - name: Format (gofmt)
         run: |
-          nix develop path:./nix --command shellcheck -x .github/scripts/release-notes.sh
-          nix develop path:./nix --command shfmt -d .github/scripts/release-notes.sh
-          bash .github/scripts/release-notes.sh
+          unformatted=$(gofmt -l .)
+          if [ -n "${unformatted}" ]; then
+            printf 'Unformatted Go files:\n%s\n' "${unformatted}" >&2
+            exit 1
+          fi
+      - name: Go vet
+        run: |
+          CGO_ENABLED=0 go vet ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+      - name: golangci-lint (v2)
+        run: |
+          CGO_ENABLED=0 golangci-lint run
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 golangci-lint run
+      - name: govulncheck
+        run: govulncheck ./...
+      - name: Go tests
+        run: CGO_ENABLED=0 go test ./...
+      - name: Windows cross-build (CGO_ENABLED=0)
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
+      # The tool that release.yml runs: the versions agree and CHANGELOG.md has their section. The notes it prints are
+      # those that a tag of this version would get.
+      - name: Release notes
+        run: CGO_ENABLED=0 go tool release-notes
 
   nix:
     name: Nix package and lock age
