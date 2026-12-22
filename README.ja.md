@@ -1,4 +1,4 @@
-# ask-reason
+# <img src="docs/images/icon.svg" alt="" width="56" height="56" align="absmiddle"> ask-reason
 
 English: [README.md](README.md)
 

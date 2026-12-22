@@ -4,6 +4,7 @@
 pub mod child;
 pub mod console;
 pub mod events;
+pub mod icon;
 pub mod procs;
 pub mod screen;
 pub mod settings;

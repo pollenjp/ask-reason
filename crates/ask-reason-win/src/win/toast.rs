@@ -43,7 +43,7 @@ use windows_numerics::Vector2;
 
 use super::events::Events;
 use super::window::{color, format, locale, pump};
-use super::{screen, stack, wintheme};
+use super::{icon, screen, stack, wintheme};
 use crate::placement::{self, Corner};
 use crate::theme::{self, ColorMode, ColorSettings, Theme};
 
@@ -214,10 +214,13 @@ fn register_class() -> Result<()> {
     // SAFETY: registering a window class with a static name and a valid window procedure.
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
+        let (h_icon, h_icon_sm) = icon::load_app_icons(hinstance.into());
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
+            hIcon: h_icon,
+            hIconSm: h_icon_sm,
             lpszClassName: CLASS_NAME,
             ..Default::default()
         };

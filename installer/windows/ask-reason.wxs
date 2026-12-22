@@ -6,7 +6,7 @@
   %LOCALAPPDATA%\Programs\ask-reason (or the folder chosen), and that folder in the user's PATH (the feature PathExe),
   without administrator rights. .github/scripts/windows-msi.ps1 builds it from the zip, with:
 
-    candle.exe -arch x64 -dVersion=<X.Y.Z> -dStageDir=<the zip's folder> -dLicenseRtf=<rtf> ask-reason.wxs
+    candle.exe -arch x64 -dVersion=<X.Y.Z> -dStageDir=<the zip's folder> -dLicenseRtf=<rtf> -dIconFile=<ico> ask-reason.wxs
     light.exe -ext WixUIExtension -sice:ICE61 -sice:ICE91 ask-reason.wixobj
 
   Keep the UpgradeCode and the components' GUIDs: Windows Installer finds the installed version through the
@@ -39,6 +39,8 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
+    <Icon Id="AskReasonIcon.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AskReasonIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/pollenjp/ask-reason" />
     <Property Id="ARPHELPLINK" Value="https://github.com/pollenjp/ask-reason#readme" />
 

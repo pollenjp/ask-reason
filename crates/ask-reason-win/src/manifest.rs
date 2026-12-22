@@ -1,7 +1,7 @@
 //! Adapted from op-reason (crates/op-reason-win/src/manifest.rs).
 //!
 //! Application manifest XML for `ask-reason.exe`. Included both from `src/lib.rs` (for portable unit tests on Linux
-//! and Windows) and from `build.rs` (on Windows, embedded into `ask-reason.exe` via `/MANIFEST:EMBED`).
+//! and Windows) and from `build.rs` (on Windows, embedded into `ask-reason.exe` via `winresource`).
 
 /// Product name embedded in the manifest's `assemblyIdentity`.
 pub const PRODUCT_NAME: &str = "ask-reason";
@@ -91,5 +91,42 @@ mod tests {
         let patch = parse_version_part("CARGO_PKG_VERSION_PATCH", env!("CARGO_PKG_VERSION_PATCH"));
         let xml = render_manifest(major, minor, patch);
         assert!(xml.contains(&format!(r#"version="{major}.{minor}.{patch}.0""#)));
+    }
+
+    #[test]
+    fn embedded_icon_asset_is_valid_multi_size_ico() {
+        let ico = include_bytes!("../assets/icon.ico");
+        assert!(ico.len() >= 6, "ico too short");
+        assert_eq!(u16::from_le_bytes([ico[0], ico[1]]), 0, "reserved field");
+        assert_eq!(u16::from_le_bytes([ico[2], ico[3]]), 1, "ICO type");
+        let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+        assert_eq!(count, 7, "expected 7 icon sizes");
+        assert!(ico.len() >= 6 + count * 16);
+
+        let mut sizes = Vec::with_capacity(count);
+        for i in 0..count {
+            let entry = &ico[6 + i * 16..6 + (i + 1) * 16];
+            let w = if entry[0] == 0 {
+                256u16
+            } else {
+                u16::from(entry[0])
+            };
+            let h = if entry[1] == 0 {
+                256u16
+            } else {
+                u16::from(entry[1])
+            };
+            assert_eq!(w, h, "icon entry {i} must be square");
+            let len = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            let off = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+            assert!(off + len <= ico.len(), "icon entry {i} out of bounds");
+            assert_eq!(
+                &ico[off..off + 8],
+                b"\x89PNG\r\n\x1a\n",
+                "icon entry {i} ({w}x{h}) must be PNG-encoded"
+            );
+            sizes.push(w);
+        }
+        assert_eq!(sizes, vec![16, 24, 32, 48, 64, 128, 256]);
     }
 }

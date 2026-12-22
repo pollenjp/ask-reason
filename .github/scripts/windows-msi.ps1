@@ -23,6 +23,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $name = 'ask-reason-windows'
 $wxs = Join-Path $root 'installer/windows/ask-reason.wxs'
+$icon = Join-Path $root 'crates/ask-reason-win/assets/icon.ico'
+if (-not (Test-Path -LiteralPath $icon)) { throw "application icon not found: $icon" }
 
 # The folder of candle.exe and light.exe: WIX (which WiX's own installer sets), WiX 3.14's usual place, or PATH
 function Find-WixBin {
@@ -130,7 +132,7 @@ try {
   $obj = Join-Path $work 'ask-reason.wixobj'
   $msi = Join-Path $Out "$name.msi"
   if (Test-Path -LiteralPath $msi) { Remove-Item -Force -LiteralPath $msi }
-  $defines = @("-dVersion=$Version", "-dStageDir=$stage", "-dLicenseRtf=$rtf")
+  $defines = @("-dVersion=$Version", "-dStageDir=$stage", "-dLicenseRtf=$rtf", "-dIconFile=$icon")
   & (Join-Path $bin 'candle.exe') -nologo -wx -arch x64 @defines -out $obj $wxs
   if ($LASTEXITCODE -ne 0) { throw "candle.exe exited with $LASTEXITCODE" }
   # -wx: a warning fails the build, but for two that are meant: ICE61 warns of AllowSameVersionUpgrades (see the .wxs),
