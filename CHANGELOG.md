@@ -3,6 +3,12 @@
 All notable changes to ask-reason are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.4.1 — 2026-12-22
+
+- **Application icon.** Added the ask-reason application icon to the READMEs (`docs/images/icon.svg`), embedded the
+  multi-size icon (16–256 px) into `ask-reason.exe` and its Windows UI (reason window, settings window, and toast
+  window), and set it as the installer icon (`ARPPRODUCTICON`) in `ask-reason-windows.msi`.
+
 ## 0.4.0 — 2026-12-20
 
 - **Expanded shell command resolution.** The hook now resolves script and runner invocations through

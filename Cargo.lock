@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "ask-reason"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ask-reason-core",
  "libc",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "ask-reason-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "serde",
