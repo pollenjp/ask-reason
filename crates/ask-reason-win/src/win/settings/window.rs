@@ -78,7 +78,7 @@ use super::{SETTINGS_COMMAND, shortcut, with_lock};
 use crate::platform::Win;
 use crate::settings_ui::{self, ids};
 use crate::theme::Theme;
-use crate::win::{window as ask_window, wintheme};
+use crate::win::{icon, window as ask_window, wintheme};
 
 /// Window class name used to find and foreground an already open settings window.
 pub const CLASS_NAME: PCWSTR = w!("ask-reason-settings");
@@ -232,6 +232,7 @@ pub fn run() -> i32 {
 }
 
 fn register_class(instance: HINSTANCE) -> windows::core::Result<()> {
+    let (h_icon, h_icon_sm) = icon::load_app_icons(instance);
     // SAFETY: registers a window class with a static name and valid window procedure.
     unsafe {
         let class = WNDCLASSEXW {
@@ -239,6 +240,8 @@ fn register_class(instance: HINSTANCE) -> windows::core::Result<()> {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
+            hIcon: h_icon,
+            hIconSm: h_icon_sm,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut c_void),
             lpszClassName: CLASS_NAME,

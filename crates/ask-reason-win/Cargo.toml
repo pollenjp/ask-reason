@@ -84,5 +84,8 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
 [lints]
 workspace = true

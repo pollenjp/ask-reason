@@ -64,7 +64,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
-use super::{screen, stack, wintheme};
+use super::{icon, screen, stack, wintheme};
 use crate::placement::{self, Corner};
 use crate::theme::{self, ColorMode, ColorSettings, Palette, Rgb, Theme};
 
@@ -1506,11 +1506,14 @@ fn register_class() -> Result<()> {
     // SAFETY: registering a window class with a static name and a valid window procedure.
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
+        let (h_icon, h_icon_sm) = icon::load_app_icons(hinstance.into());
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
+            hIcon: h_icon,
+            hIconSm: h_icon_sm,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: CLASS_NAME,
             ..Default::default()
