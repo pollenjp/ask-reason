@@ -1,5 +1,5 @@
 {
-  description = "Development tools for ask-reason (Rust toolchain, and the shell tools of the tests and CI scripts)";
+  description = "Development tools for ask-reason (Rust toolchain)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -33,8 +33,6 @@
               pkgs.clippy
               pkgs.rustfmt
               pkgs.jq
-              pkgs.shellcheck
-              pkgs.shfmt
               pkgs.git
               pkgs.coreutils
             ];

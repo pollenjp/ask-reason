@@ -600,10 +600,12 @@ ask-reason log --all --json # everything left, one JSON object per call
 ## Development
 
 ```sh
-nix develop path:./nix                  # Rust, shellcheck, shfmt, jq
+nix develop path:./nix                  # Rust toolchain
 cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test --workspace
 # ask-reason.exe is a Cargo workspace of its own: in crates/ask-reason-win, cargo test --workspace on Windows
 # (the portable parts on Linux)
+mise install --locked                   # Go release tools (go tool release-notes, go tool windows-dist) and linters
+CGO_ENABLED=0 mise exec -- go test ./...
 ```
 
 See [AGENTS.md](AGENTS.md) for the layout and the rules of this repository.

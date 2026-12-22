@@ -11,7 +11,8 @@ indent_size = 2
 [*.rs]
 indent_size = 4
 
-[*.py]
+[{*.go,go.mod}]
+indent_style = tab
 indent_size = 4
 
 [*.ps1]
@@ -23,9 +24,3 @@ end_of_line = crlf
 
 [*.md]
 trim_trailing_whitespace = false
-
-[*.sh]
-# shfmt reads these
-shell_variant = bash
-binary_next_line = true
-switch_case_indent = true

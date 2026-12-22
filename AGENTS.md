@@ -23,15 +23,16 @@ runs as hooks of Claude Code, Codex CLI and Antigravity CLI, and around any comm
 | `crates/ask-reason-core` | everything that does not depend on the system: the rules, the shell lexers, the reasons, the hooks' input and output, the request handed to a window and its texts (en/ja), the notification sound settings, the log, the masking of secrets, and the command line (`app::main` over the `Platform` trait) |
 | `crates/ask-reason` | the Linux and WSL executable: its `Platform` (on WSL the windows are `ask-reason.exe`'s, through `ASK_REASON_PAYLOAD` and `WSLENV`), the watcher that closes a window when its caller ends, `run`'s signals |
 | `crates/ask-reason-win` | `ask-reason.exe`, **a Cargo workspace of its own** (the `windows` crate stays out of the main `Cargo.lock`): its `Platform`, the window and the toast (Direct2D, DirectWrite), the 8 embedded WAV presets and Win32 `PlaySoundW` playback, the process of a window (`ask-reason.exe __window`) and its named events |
+| `cmd/release-notes`, `cmd/windows-dist`, `internal/` | the pure-Go (`CGO_ENABLED=0`) release tools (`go tool release-notes`, `go tool windows-dist`), declared in root `go.mod` and pinned with `mise.toml` / `mise.lock` and `.golangci.yml` |
 | `skill/SKILL.md` | the guide for agents, printed by `ask-reason --skill` |
 | `installer/windows` | `ask-reason.wxs`, the per-user Windows installer `ask-reason-windows.msi` (WiX Toolset v3): the files of `ask-reason-windows.zip`, and the folder in the user's `PATH` |
-| `.github/workflows` | `ci.yml` (Linux, Nix, the core on Windows), `windows-exe.yml` (the exe, its windows on a real desktop, screenshots as the run's artifact, the MSI installed, upgraded and uninstalled), `release.yml` (a draft release from a `v*` tag) |
+| `.github/workflows` | `ci.yml` (Linux, Go tools, Nix, the core on Windows), `windows-exe.yml` (the exe, its windows on a real desktop, screenshots as the run's artifact, the MSI installed, upgraded and uninstalled), `release.yml` (a draft release from a `v*` tag) |
 | `nix/` | the development shell (a flake of its own, read with `path:`); the root `flake.nix` packages the Linux executable |
 
 ## Commands
 
 ```sh
-nix develop path:./nix                                    # Rust, shellcheck, shfmt, jq
+nix develop path:./nix                                    # Rust toolchain
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --workspace                           # the core, and the Linux executable as a black box
@@ -41,6 +42,16 @@ cd crates/ask-reason-win
 cargo fmt --check -p ask-reason-win
 cargo clippy --locked --workspace --all-targets -- -D warnings   # on Linux: the portable parts only
 cargo test --locked --workspace
+
+# Go release tools (from the repository root; mise.toml / mise.lock pin Go, golangci-lint v2, govulncheck)
+mise install --locked
+mise exec -- gofmt -l .
+CGO_ENABLED=0 mise exec -- go vet ./...
+CGO_ENABLED=0 mise exec -- golangci-lint run
+mise exec -- govulncheck ./...
+CGO_ENABLED=0 mise exec -- go test ./...
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 mise exec -- go build ./...
+CGO_ENABLED=0 mise exec -- go tool release-notes
 ```
 
 The Windows-only code compiles only for Windows. From Linux, type-check and lint it for the MSVC target (no linking
@@ -49,9 +60,9 @@ needed): `rustup target add --toolchain 1.99.1 x86_64-pc-windows-msvc`, then in 
 a C linker (the development shell has one; set `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` when cargo comes from
 rustup). The windows themselves are checked by `.github/scripts/windows-exe-tests.ps1` in the Windows CI job.
 
-The MSI is built from the zip by `.github/scripts/windows-msi.ps1` with WiX Toolset v3 (on GitHub's Windows runners;
-not in the development shell), and `.github/scripts/windows-msi-tests.ps1` installs, changes, upgrades and uninstalls
-it in its own CI job.
+The Windows zip is built by `go tool windows-dist`, and the MSI is built from the zip by `.github/scripts/windows-msi.ps1`
+with WiX Toolset v3 (on GitHub's Windows runners; not in the development shell), and `.github/scripts/windows-msi-tests.ps1`
+installs, changes, upgrades and uninstalls it in its own CI job.
 
 ## Rules of the code
 
@@ -72,7 +83,7 @@ it in its own CI job.
   (`windows-msi.ps1` stops while they differ).
 - Code adapted from op-reason keeps a first line that says so (`Adapted from op-reason (<path>)`).
 - A version change goes to `Cargo.toml` and `crates/ask-reason-win/Cargo.toml` together, with its section in
-  CHANGELOG.md (`## <version> — <date>`); `.github/scripts/release-notes.sh` checks them.
+  CHANGELOG.md (`## <version> — <date>`); `go tool release-notes` checks them.
 - Dependencies: change versions through the lockfiles, to releases published at least 7 days earlier. GitHub Actions
   are pinned by commit SHA. The flake locks are checked by `flake-lock-age` in CI.
 - Commit messages, comments and documentation in this repository are in English, except README.ja.md and the Japanese

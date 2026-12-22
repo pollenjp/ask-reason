@@ -48,6 +48,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          minimum_release_age: 7d
+          install_args: --locked
       - name: Toolchain (crates/ask-reason-win/rust-toolchain.toml)
         run: rustup toolchain install
       - name: Clippy (the Windows-only code compiles only here)
@@ -66,9 +70,10 @@ jobs:
           $imports = & $dumpbin.FullName /nologo /dependents target/release/ask-reason.exe
           $imports
           if ($imports -match 'vcruntime|msvcp|api-ms-win-crt') { throw 'ask-reason.exe imports the Visual C++ runtime' }
-      - name: The Windows zip (the script that release.yml runs; it checks the zip's entries)
-        shell: pwsh
-        run: ../../.github/scripts/windows-dist.ps1 -Exe target/release/ask-reason.exe -Out dist
+      - name: The Windows zip (the tool that release.yml runs; it checks the zip's entries)
+        env:
+          CGO_ENABLED: "0"
+        run: go tool windows-dist --exe target/release/ask-reason.exe --out dist
       - name: The Windows MSI, from the zip (the script that release.yml runs; WiX's ICE checks)
         shell: pwsh
         run: ../../.github/scripts/windows-msi.ps1 -Zip dist/ask-reason-windows.zip -Out dist

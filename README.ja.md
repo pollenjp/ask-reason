@@ -580,10 +580,12 @@ ask-reason log --all --json # 残っている全部を、1 呼び出し 1 行の
 ## 開発
 
 ```sh
-nix develop path:./nix                  # Rust・shellcheck・shfmt・jq
+nix develop path:./nix                  # Rust ツールチェーン
 cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test --workspace
 # ask-reason.exe は別の Cargo workspace: crates/ask-reason-win で、Windows で cargo test --workspace
 # (Linux では持ち運べる部分だけ)
+mise install --locked                   # Go のリリース補助ツール (go tool release-notes・go tool windows-dist) と静的解析
+CGO_ENABLED=0 mise exec -- go test ./...
 ```
 
 repo の作りと決まりは [AGENTS.md](AGENTS.md) にあります。
